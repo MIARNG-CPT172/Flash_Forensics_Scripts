@@ -3023,6 +3023,9 @@ body.ui-modern #ffsLoadToast { background: var(--surface-2) !important; border-c
             openai:    { label: 'OpenAI',              url: 'https://api.openai.com/v1/chat/completions', model: 'gpt-4o', format: 'openai' },
             gemini:    { label: 'Google Gemini',       url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', model: 'gemini-3.8-flash', format: 'openai' },
             genaimil:  { label: 'GenAI.mil (DoD gateway)', url: 'https://api.genai.mil/v1/chat/completions', model: 'gemini-3.8-flash', format: 'openai' },
+            // LM Studio's local server (Developer tab > Start Server). No API key; the model is
+            // whichever one LM Studio has loaded, picked up with "Load models".
+            lmstudio:  { label: 'LM Studio (local, no key)', url: 'http://localhost:1234/v1/chat/completions', model: '', format: 'openai', keyOptional: true },
             custom:    { label: 'Custom (OpenAI-compatible)', url: '', model: '', format: 'openai' }
         };
         window.aiConversation = window.aiConversation || [];
@@ -3040,10 +3043,55 @@ body.ui-modern #ffsLoadToast { background: var(--surface-2) !important; border-c
         function aiGet(k, d){ try { const v = localStorage.getItem(k); return v===null?d:v; } catch(e){ return d; } }
         function aiSet(k, v){ try { localStorage.setItem(k, v); } catch(e){} }
 
+        // Local model servers (LM Studio, Ollama, llama.cpp ...) take no API key: the preset says
+        // so, or the endpoint is on this machine.
+        function aiKeyOptional(url, preset){
+            if (preset && preset.keyOptional) return true;
+            try {
+                const h = new URL(url).hostname;
+                return h === 'localhost' || h === '127.0.0.1' || h === '[::1]' || h === '::1';
+            } catch(e){ return false; }
+        }
+        function aiCurrentPreset(){
+            const el = document.getElementById('aiProvider');
+            return AI_PRESETS[el ? el.value : ''] || AI_PRESETS.custom;
+        }
+        // Authorization header only when there is a key (local servers need none).
+        function aiAuthHeaders(format, key){
+            if (format === 'anthropic') return { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' };
+            return key ? { 'authorization': 'Bearer ' + key } : {};
+        }
+        // Hint for a request the browser could not make at all (no HTTP response).
+        function aiNetworkHint(url){
+            if (aiKeyOptional(url, null)){
+                return '  (Is the local server running? In LM Studio: Developer tab > Start Server, and turn on "Enable CORS" in its Server Settings so the browser may call it.)';
+            }
+            return '  (A local file:// page may be blocked by CORS. Try serving this folder: run "python -m http.server" here and open http://localhost:8000/ )';
+        }
+        // LM Studio's own model list (type, loaded state, context length); null for other servers.
+        async function aiLmStudioModels(chatUrl){
+            try {
+                const px = aiProxied(new URL(chatUrl).origin + '/api/v0/models');
+                const res = await fetch(px.url, { headers: px.extra });
+                if (!res.ok) return null;
+                const data = await res.json();
+                return Array.isArray(data.data) ? data.data : null;
+            } catch(e){ return null; }
+        }
+        function aiUpdateKeyField(){
+            const k = document.getElementById('aiKey');
+            const u = document.getElementById('aiBaseUrl');
+            if (!k || !u) return;
+            k.placeholder = aiKeyOptional(u.value.trim(), aiCurrentPreset()) ? 'not needed for a local server' : 'paste your key';
+        }
+
         function aiApplyPreset(){
-            const p = AI_PRESETS[document.getElementById('aiProvider').value] || AI_PRESETS.custom;
+            const p = aiCurrentPreset();
             document.getElementById('aiBaseUrl').value = p.url;
             document.getElementById('aiModel').value = p.model;
+            aiUpdateKeyField();
+            // A local server: list its models straight away (and take the only one, if just one).
+            if (p.keyOptional) aiLoadModels();
         }
 
         function aiSaveSettings(){
@@ -3074,13 +3122,12 @@ body.ui-modern #ffsLoadToast { background: var(--surface-2) !important; border-c
             const url = document.getElementById('aiBaseUrl').value.trim();
             const key = document.getElementById('aiKey').value;
             const statusEl = document.getElementById('aiModelsStatus');
-            if (!url || !key){ statusEl.textContent = 'Set Base URL and key first.'; return; }
+            if (!url){ statusEl.textContent = 'Set the Base URL first.'; return; }
+            if (!key && !aiKeyOptional(url, preset)){ statusEl.textContent = 'Set the API key first.'; return; }
             // Derive the models endpoint from the chat endpoint (/chat/completions -> /models, or Anthropic /messages -> /models)
             let modelsUrl = url.replace(/\/(chat\/completions|messages)(\?.*)?$/, '/models');
             if (modelsUrl === url){ modelsUrl = url.replace(/\/+$/, '') + '/models'; }
-            const headers = (preset.format === 'anthropic')
-                ? { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' }
-                : { 'authorization': 'Bearer ' + key };
+            const headers = aiAuthHeaders(preset.format, key);
             statusEl.textContent = 'Loading models...';
             try {
                 const p = aiProxied(modelsUrl);
@@ -3088,7 +3135,17 @@ body.ui-modern #ffsLoadToast { background: var(--surface-2) !important; border-c
                 if (!res.ok){ throw await aiHttpError(res); }
                 const data = await res.json();
                 const raw = data.data || data.models || [];
-                const ids = raw.map(function(m){ return (typeof m === 'string') ? m : (m.id || m.name); }).filter(Boolean).sort();
+                let ids = raw.map(function(m){ return (typeof m === 'string') ? m : (m.id || m.name); }).filter(Boolean).sort();
+                // LM Studio also reports each model's type and whether it is loaded: list chat
+                // models only, and take the loaded one.
+                const lms = aiKeyOptional(url, preset) ? await aiLmStudioModels(url) : null;
+                let loaded = null;
+                if (lms){
+                    const chat = lms.filter(function(m){ return m.type !== 'embeddings'; });
+                    if (chat.length) ids = chat.map(function(m){ return m.id; }).sort();
+                    const on = chat.filter(function(m){ return m.state === 'loaded'; });
+                    if (on.length === 1) loaded = on[0];
+                }
                 const sel = document.getElementById('aiModelSelect');
                 if (sel){
                     const cur = document.getElementById('aiModel').value.trim();
@@ -3096,7 +3153,22 @@ body.ui-modern #ffsLoadToast { background: var(--surface-2) !important; border-c
                         + ids.map(function(id){ return '<option value="' + aiEsc(id) + '"' + (id === cur ? ' selected' : '') + '>' + aiEsc(id) + '</option>'; }).join('');
                     sel.hidden = false;
                 }
-                statusEl.textContent = ids.length + ' models available - pick one from the dropdown below.';
+                const modelEl = document.getElementById('aiModel');
+                if (loaded){
+                    modelEl.value = loaded.id;
+                    aiSet('ff_ai_model', loaded.id);
+                    if (sel) sel.value = loaded.id;
+                    const ctxLen = loaded.loaded_context_length ? ', context ' + Number(loaded.loaded_context_length).toLocaleString() + ' tokens' : '';
+                    statusEl.textContent = 'Using the model loaded in LM Studio: ' + loaded.id + ctxLen + '.';
+                } else if (ids.length === 1 && !modelEl.value.trim()){
+                    modelEl.value = ids[0];
+                    aiSet('ff_ai_model', ids[0]);
+                    statusEl.textContent = '1 model available: ' + ids[0] + ' (selected).';
+                } else if (ids.length === 0){
+                    statusEl.textContent = 'No models available. In LM Studio, load a model first.';
+                } else {
+                    statusEl.textContent = ids.length + ' models available - pick one from the dropdown below.';
+                }
             } catch(e){
                 const safeUnlock = (e && e.unlockUrl && /^https?:\/\//i.test(e.unlockUrl)) ? e.unlockUrl : null;
                 if (safeUnlock){
@@ -3104,7 +3176,7 @@ body.ui-modern #ffsLoadToast { background: var(--surface-2) !important; border-c
                     return;
                 }
                 let msg = (e && e.message) ? e.message : String(e);
-                if (/Failed to fetch|NetworkError|TypeError/i.test(msg)){ msg += '  (file:// CORS - serve via "python -m http.server")'; }
+                if (/Failed to fetch|NetworkError|TypeError/i.test(msg)){ msg += aiNetworkHint(url); }
                 statusEl.textContent = 'Failed: ' + msg;
             }
         }
@@ -3202,7 +3274,7 @@ body.ui-modern #ffsLoadToast { background: var(--surface-2) !important; border-c
                 const p = aiProxied(cfg.url);
                 const res = await fetch(p.url, {
                     method: 'POST',
-                    headers: Object.assign({ 'content-type': 'application/json', 'authorization': 'Bearer ' + cfg.key }, p.extra),
+                    headers: Object.assign({ 'content-type': 'application/json' }, aiAuthHeaders('openai', cfg.key), p.extra),
                     body: JSON.stringify({ model: cfg.model, max_tokens: 4096, messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: userText }] })
                 });
                 if (!res.ok){ throw await aiHttpError(res); }
@@ -3232,7 +3304,7 @@ body.ui-modern #ffsLoadToast { background: var(--surface-2) !important; border-c
                 entry.error = (e && e.message) ? e.message : String(e);
                 entry.unlockUrl = (e && e.unlockUrl) ? e.unlockUrl : null;
                 if (!entry.unlockUrl && /Failed to fetch|NetworkError|TypeError/i.test(entry.error)){
-                    entry.error += '  (A local file:// page may be blocked by CORS. Try serving this folder: run "python -m http.server" here and open http://localhost:8000/ )';
+                    entry.error += aiNetworkHint(cfg.url);
                 }
             }
             entry.pending = false;
@@ -3249,8 +3321,8 @@ body.ui-modern #ffsLoadToast { background: var(--surface-2) !important; border-c
             const scope = document.getElementById('aiScope').value;
             const errEl = document.getElementById('aiError');
             errEl.textContent = '';
-            if (!cfg.url || !cfg.model){ errEl.textContent = 'Set a Base URL and Model in AI Settings first.'; return; }
-            if (!cfg.key){ errEl.textContent = 'Enter your API key in AI Settings first.'; return; }
+            if (!cfg.url || !cfg.model){ errEl.textContent = 'Set a Base URL and Model in AI Settings first (for LM Studio, click Load models).'; return; }
+            if (!cfg.key && !aiKeyOptional(cfg.url, aiCurrentPreset())){ errEl.textContent = 'Enter your API key in AI Settings first.'; return; }
             if (!q){ errEl.textContent = 'Type a question.'; return; }
             aiSaveSettings();
             const ctx = aiBuildContext(scope);
@@ -3289,7 +3361,7 @@ body.ui-modern #ffsLoadToast { background: var(--surface-2) !important; border-c
                 resultExpr = '$r.content[0].text';
             } else {
                 body = JSON.stringify({ model: model, messages: [{ role: 'system', content: AI_SYSTEM_PROMPT }, { role: 'user', content: userText }] });
-                headers = "@{ Authorization = 'Bearer " + aiPsEsc(key || 'YOUR_API_KEY') + "' }";
+                headers = (!key && aiKeyOptional(url, preset)) ? '@{}' : "@{ Authorization = 'Bearer " + aiPsEsc(key || 'YOUR_API_KEY') + "' }";
                 resultExpr = '$r.choices[0].message.content';
             }
             // Single-quoted here-string keeps the JSON literal (compact JSON is one line,
@@ -3398,13 +3470,13 @@ body.ui-modern #ffsLoadToast { background: var(--surface-2) !important; border-c
             container.innerHTML =
             '<div style="padding:16px;">'
             + '<div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:10px;"><strong style="font-size:1.05rem; color:var(--text-main);">&#129302; Ask AI</strong><button onclick="toggleAskAI()" title="Close" style="background:none; border:none; color:var(--text-muted); font-size:1.4rem; cursor:pointer; line-height:1; padding:0 4px;">&times;</button></div>'
-            + '<details style="margin-bottom:16px; background:rgba(0,0,0,0.2); border:1px solid var(--glass-border); border-radius:8px; padding:12px 16px;"'+(key?'':' open')+'>'
+            + '<details style="margin-bottom:16px; background:rgba(0,0,0,0.2); border:1px solid var(--glass-border); border-radius:8px; padding:12px 16px;"'+((key || (aiKeyOptional(baseUrl, preset) && model)) ? '' : ' open')+'>'
             +   '<summary style="cursor:pointer; font-weight:bold; color:var(--accent);">&#9881; AI Settings (endpoint &amp; key)</summary>'
             +   '<div style="margin-top:12px; display:grid; grid-template-columns: 140px 1fr; gap:10px 12px; align-items:center;">'
             +     '<label>Provider</label>'
             +     '<select id="aiProvider" onchange="aiApplyPreset()" style="padding:6px; background:var(--bg-color); color:var(--text-main); border:1px solid var(--glass-border); border-radius:4px;">'+opts+'</select>'
             +     '<label>Base URL</label>'
-            +     '<input id="aiBaseUrl" value="'+aiEsc(baseUrl)+'" placeholder="https://your-gateway/v1/chat/completions" style="padding:6px; background:var(--bg-color); color:var(--text-main); border:1px solid var(--glass-border); border-radius:4px;">'
+            +     '<input id="aiBaseUrl" value="'+aiEsc(baseUrl)+'" oninput="aiUpdateKeyField()" placeholder="https://your-gateway/v1/chat/completions" style="padding:6px; background:var(--bg-color); color:var(--text-main); border:1px solid var(--glass-border); border-radius:4px;">'
             +     '<label>Model</label>'
             +     '<div style="display:flex; gap:8px; align-items:center;">'
             +       '<input id="aiModel" value="'+aiEsc(model)+'" placeholder="model id" style="flex:1; padding:6px; background:var(--bg-color); color:var(--text-main); border:1px solid var(--glass-border); border-radius:4px;">'
@@ -3414,7 +3486,7 @@ body.ui-modern #ffsLoadToast { background: var(--surface-2) !important; border-c
             +     '<div></div>'
             +     '<div id="aiModelsStatus" style="font-size:0.75rem; color:var(--text-muted);"></div>'
             +     '<label>API Key</label>'
-            +     '<input id="aiKey" type="password" value="'+aiEsc(key)+'" placeholder="paste your key" autocomplete="off" style="padding:6px; background:var(--bg-color); color:var(--text-main); border:1px solid var(--glass-border); border-radius:4px;">'
+            +     '<input id="aiKey" type="password" value="'+aiEsc(key)+'" placeholder="'+(aiKeyOptional(baseUrl, preset) ? 'not needed for a local server' : 'paste your key')+'" autocomplete="off" style="padding:6px; background:var(--bg-color); color:var(--text-main); border:1px solid var(--glass-border); border-radius:4px;">'
             +     '<div></div>'
             +     '<div style="display:flex; gap:10px; align-items:center;">'
             +       '<button onclick="aiSaveSettings()" style="padding:6px 14px; background:var(--accent); color:white; border:none; border-radius:4px; cursor:pointer;">Save</button>'
@@ -3424,7 +3496,7 @@ body.ui-modern #ffsLoadToast { background: var(--surface-2) !important; border-c
             +     '<div></div>'
             +     '<label style="display:flex; align-items:center; cursor:pointer; font-size:0.82rem; color:var(--text-main);"><input type="checkbox" id="aiUseProxy"'+(useProxy?' checked':'')+' style="margin-right:8px;"> Route through local proxy (for gateways without CORS, e.g. GenAI.mil)</label>'
             +   '</div>'
-            +   '<div style="margin-top:10px; font-size:0.78rem; color:var(--text-muted); line-height:1.5;">&#128274; Your key is stored only in <em>this browser</em> (localStorage) &mdash; never written to the dashboard files or committed. Asking a question sends the selected data slice to the endpoint above, so only use an endpoint approved for this data. For <strong>GenAI.mil</strong> or a custom gateway, paste the exact OpenAI-compatible Base URL and model id.<br>Gateways that block browser calls (no CORS headers, e.g. GenAI.mil) need the bundled proxy: run <code>.\\tools\\ff-ai-proxy.ps1</code> (PowerShell, no Python needed) or <code>python tools/ff-ai-proxy.py</code>, open the localhost URL it prints, and tick the box above. Anthropic/OpenAI/Gemini work without it.</div>'
+            +   '<div style="margin-top:10px; font-size:0.78rem; color:var(--text-muted); line-height:1.5;">&#128274; Your key is stored only in <em>this browser</em> (localStorage) &mdash; never written to the dashboard files or committed. Asking a question sends the selected data slice to the endpoint above, so only use an endpoint approved for this data. For <strong>GenAI.mil</strong> or a custom gateway, paste the exact OpenAI-compatible Base URL and model id.<br>Gateways that block browser calls (no CORS headers, e.g. GenAI.mil) need the bundled proxy: run <code>.\\tools\\ff-ai-proxy.ps1</code> (PowerShell, no Python needed) or <code>python tools/ff-ai-proxy.py</code>, open the localhost URL it prints, and tick the box above. Anthropic/OpenAI/Gemini work without it.<br><strong>LM Studio</strong> (local, no key): start its server (Developer tab), turn on <em>Enable CORS</em> in Server Settings, load a model, then pick <em>LM Studio</em> above &mdash; the model is filled in for you. Nothing leaves this machine.</div>'
             + '</details>'
             + '<div style="display:flex; gap:12px; align-items:center; flex-wrap:wrap; margin-bottom:8px;">'
             +   '<label style="font-weight:bold;">Context sent:</label>'

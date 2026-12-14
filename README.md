@@ -268,7 +268,8 @@ The dashboard includes an optional, provider-agnostic AI assistant for asking na
 | **OpenAI** | Works directly from the browser. |
 | **Google Gemini** | Uses Gemini's OpenAI-compatible endpoint. Works directly. |
 | **GenAI.mil (DoD gateway)** | Endpoint prefilled. Requires the **local proxy** (see below) because it does not send CORS headers. |
-| **Custom (OpenAI-compatible)** | Paste any OpenAI-compatible Base URL. |
+| **LM Studio (local, no key)** | `http://localhost:1234/v1/chat/completions`, no API key. The model loaded in LM Studio is filled in automatically. Data never leaves the machine. See [Local models (LM Studio)](#local-models-lm-studio). |
+| **Custom (OpenAI-compatible)** | Paste any OpenAI-compatible Base URL. No key is needed when the URL is on `localhost` / `127.0.0.1` (Ollama, llama.cpp server, etc.). |
 
 ### Quick start
 
@@ -276,6 +277,14 @@ The dashboard includes an optional, provider-agnostic AI assistant for asking na
 2. Pick a **Provider** (this prefills the Base URL and a default model). For GenAI.mil or a custom gateway, confirm/paste the exact Base URL.
 3. Paste your **API key** and click **Save**. (Optional: click **Load models** to query `GET /v1/models` and pick the exact model from the list — handy for GenAI.mil, which fronts OpenAI, Gemini, and Grok models.)
 4. Choose the **Context sent** scope, type a question, and press **Ask** (or Ctrl/Cmd+Enter).
+
+### Local models (LM Studio)
+
+1. In LM Studio, load a model and start the server (**Developer** tab > **Start Server**; default port 1234).
+2. In the server settings, turn on **Enable CORS**. Without it the browser is not allowed to call LM Studio and **Load models** reports *Failed to fetch*. Alternatively leave CORS off and use the [local proxy](#using-the-local-proxy-for-genaimil--gateways-without-cors), which works with LM Studio too.
+3. In **🤖 Ask AI > AI Settings**, pick **LM Studio (local, no key)**. The dashboard asks LM Studio which model is loaded and fills it in (embedding models are left out of the list). Leave **API Key** empty.
+
+Local models have smaller context windows than hosted ones (LM Studio shows the loaded context length, e.g. 32,768 tokens), so keep the **Context sent** scope small, such as *current host + current tab*, and check the size readout before asking.
 
 ### Context scopes
 
