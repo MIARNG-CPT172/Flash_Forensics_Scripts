@@ -269,7 +269,8 @@ The dashboard includes an optional, provider-agnostic AI assistant for asking na
 | **Google Gemini** | Uses Gemini's OpenAI-compatible endpoint. Works directly. |
 | **GenAI.mil (DoD gateway)** | Endpoint prefilled. Requires the **local proxy** (see below) because it does not send CORS headers. |
 | **LM Studio (local, no key)** | `http://localhost:1234/v1/chat/completions`, no API key. The model loaded in LM Studio is filled in automatically. Data never leaves the machine. See [Local models (LM Studio)](#local-models-lm-studio). |
-| **Custom (OpenAI-compatible)** | Paste any OpenAI-compatible Base URL. No key is needed when the URL is on `localhost` / `127.0.0.1` (Ollama, llama.cpp server, etc.). |
+| **Ollama (local, no key)** | `http://localhost:11434/v1/chat/completions`, no API key. The model in memory (or the only one pulled) is filled in. Data never leaves the machine. See [Local models (Ollama)](#local-models-ollama). |
+| **Custom (OpenAI-compatible)** | Paste any OpenAI-compatible Base URL. No key is needed when the URL is on `localhost` / `127.0.0.1` (llama.cpp server, vLLM, etc.). |
 
 ### Quick start
 
@@ -285,6 +286,14 @@ The dashboard includes an optional, provider-agnostic AI assistant for asking na
 3. In **🤖 Ask AI > AI Settings**, pick **LM Studio (local, no key)**. The dashboard asks LM Studio which model is loaded and fills it in (embedding models are left out of the list). Leave **API Key** empty.
 
 Local models have smaller context windows than hosted ones (LM Studio shows the loaded context length, e.g. 32,768 tokens), so keep the **Context sent** scope small, such as *current host + current tab*, and check the size readout before asking.
+
+### Local models (Ollama)
+
+1. Pull a chat model, e.g. `ollama pull llama3.2`, and make sure Ollama is running (the Ollama app, or `ollama serve`).
+2. Open the dashboard from `http://localhost` rather than by double-clicking it, e.g. run `python -m http.server` in the folder and open `http://localhost:8000/`. By default Ollama only accepts browser pages from `localhost`/`127.0.0.1`. To use a page opened from disk or from another host, set the `OLLAMA_ORIGINS` environment variable (e.g. `*`) and restart Ollama, or tick **Route through local proxy**.
+3. In **🤖 Ask AI > AI Settings**, pick **Ollama (local, no key)**. The dashboard lists the pulled chat models (embedding models are left out) and selects the one in memory, or the only one pulled. With several pulled and none in memory, pick one from the list; Ollama loads it on the first question. Leave **API Key** empty.
+
+Ollama's default context window is small (a few thousand tokens) and anything longer is cut off without an error. Keep the **Context sent** scope small, or raise the window with the `OLLAMA_CONTEXT_LENGTH` environment variable (e.g. `32768`) before starting Ollama.
 
 ### Context scopes
 

@@ -3251,7 +3251,9 @@ $HtmlContent = @'
             genaimil:  { label: 'GenAI.mil (DoD gateway)', url: 'https://api.genai.mil/v1/chat/completions', model: 'gemini-3.8-flash', format: 'openai' },
             // LM Studio's local server (Developer tab > Start Server). No API key; the model is
             // whichever one LM Studio has loaded, picked up with "Load models".
-            lmstudio:  { label: 'LM Studio (local, no key)', url: 'http://localhost:1234/v1/chat/completions', model: '', format: 'openai', keyOptional: true },
+            lmstudio:  { label: 'LM Studio (local, no key)', url: 'http://localhost:1234/v1/chat/completions', model: '', format: 'openai', keyOptional: true, server: 'lmstudio' },
+            // Ollama's OpenAI-compatible endpoint. No API key; models come from "ollama pull".
+            ollama:    { label: 'Ollama (local, no key)', url: 'http://localhost:11434/v1/chat/completions', model: '', format: 'openai', keyOptional: true, server: 'ollama' },
             custom:    { label: 'Custom (OpenAI-compatible)', url: '', model: '', format: 'openai' }
         };
         window.aiConversation = window.aiConversation || [];
@@ -3287,22 +3289,64 @@ $HtmlContent = @'
             if (format === 'anthropic') return { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' };
             return key ? { 'authorization': 'Bearer ' + key } : {};
         }
+        // Which local server a URL points at: the preset's, else guessed from the default ports.
+        function aiLocalServer(url, preset){
+            if (preset && preset.server) return preset.server;
+            let port = '';
+            try { port = new URL(url).port; } catch(e){}
+            return port === '11434' ? 'ollama' : (port === '1234' ? 'lmstudio' : '');
+        }
         // Hint for a request the browser could not make at all (no HTTP response).
-        function aiNetworkHint(url){
-            if (aiKeyOptional(url, null)){
+        function aiNetworkHint(url, preset){
+            if (aiKeyOptional(url, preset || null)){
+                const srv = aiLocalServer(url, preset);
+                if (srv === 'ollama'){
+                    return '  (Is Ollama running? Start it with "ollama serve" or the Ollama app. Ollama only accepts browser pages from localhost: open the dashboard from http://localhost (python -m http.server), or set OLLAMA_ORIGINS=* and restart Ollama.)';
+                }
                 return '  (Is the local server running? In LM Studio: Developer tab > Start Server, and turn on "Enable CORS" in its Server Settings so the browser may call it.)';
             }
             return '  (A local file:// page may be blocked by CORS. Try serving this folder: run "python -m http.server" here and open http://localhost:8000/ )';
         }
-        // LM Studio's own model list (type, loaded state, context length); null for other servers.
-        async function aiLmStudioModels(chatUrl){
+        async function aiGetJson(url){
             try {
-                const px = aiProxied(new URL(chatUrl).origin + '/api/v0/models');
+                const px = aiProxied(url);
                 const res = await fetch(px.url, { headers: px.extra });
                 if (!res.ok) return null;
-                const data = await res.json();
-                return Array.isArray(data.data) ? data.data : null;
+                return await res.json();
             } catch(e){ return null; }
+        }
+        // A local server's own model details: { server, chat: [ids], loaded: { id, ctx } | null },
+        // or null when the server is neither LM Studio nor Ollama. Embedding models are left out.
+        async function aiLocalModelInfo(chatUrl, preset){
+            let origin;
+            try { origin = new URL(chatUrl).origin; } catch(e){ return null; }
+            const srv = aiLocalServer(chatUrl, preset);
+            const order = srv === 'ollama' ? ['ollama', 'lmstudio'] : ['lmstudio', 'ollama'];
+            for (let i = 0; i < order.length; i++){
+                if (order[i] === 'lmstudio'){
+                    // LM Studio: /api/v0/models has each model's type, state and context length.
+                    const d = await aiGetJson(origin + '/api/v0/models');
+                    if (!d || !Array.isArray(d.data)) continue;
+                    const chat = d.data.filter(function(m){ return m.type !== 'embeddings'; });
+                    const on = chat.filter(function(m){ return m.state === 'loaded'; });
+                    return { server: 'LM Studio', chat: chat.map(function(m){ return m.id; }),
+                             loaded: on.length === 1 ? { id: on[0].id, ctx: on[0].loaded_context_length } : null };
+                } else {
+                    // Ollama: /api/tags lists the pulled models, /api/ps the ones in memory.
+                    const tags = await aiGetJson(origin + '/api/tags');
+                    if (!tags || !Array.isArray(tags.models)) continue;
+                    const isEmbed = function(m){
+                        const fam = (m.details && (m.details.families || [m.details.family])) || [];
+                        return /embed/i.test(m.name || '') || fam.some(function(f){ return /bert/i.test(f || ''); });
+                    };
+                    const chat = tags.models.filter(function(m){ return !isEmbed(m); }).map(function(m){ return m.name || m.model; });
+                    const ps = await aiGetJson(origin + '/api/ps');
+                    const on = (ps && Array.isArray(ps.models) ? ps.models : []).filter(function(m){ return chat.indexOf(m.name || m.model) !== -1; });
+                    return { server: 'Ollama', chat: chat,
+                             loaded: on.length === 1 ? { id: on[0].name || on[0].model, ctx: on[0].context_length } : null };
+                }
+            }
+            return null;
         }
         function aiUpdateKeyField(){
             const k = document.getElementById('aiKey');
@@ -3362,16 +3406,11 @@ $HtmlContent = @'
                 const data = await res.json();
                 const raw = data.data || data.models || [];
                 let ids = raw.map(function(m){ return (typeof m === 'string') ? m : (m.id || m.name); }).filter(Boolean).sort();
-                // LM Studio also reports each model's type and whether it is loaded: list chat
-                // models only, and take the loaded one.
-                const lms = aiKeyOptional(url, preset) ? await aiLmStudioModels(url) : null;
-                let loaded = null;
-                if (lms){
-                    const chat = lms.filter(function(m){ return m.type !== 'embeddings'; });
-                    if (chat.length) ids = chat.map(function(m){ return m.id; }).sort();
-                    const on = chat.filter(function(m){ return m.state === 'loaded'; });
-                    if (on.length === 1) loaded = on[0];
-                }
+                // LM Studio and Ollama also say which models are chat models and which one is
+                // loaded: list the chat models only, and take the loaded one.
+                const info = aiKeyOptional(url, preset) ? await aiLocalModelInfo(url, preset) : null;
+                const loaded = info ? info.loaded : null;
+                if (info && info.chat.length) ids = info.chat.slice().sort();
                 const sel = document.getElementById('aiModelSelect');
                 if (sel){
                     const cur = document.getElementById('aiModel').value.trim();
@@ -3384,14 +3423,16 @@ $HtmlContent = @'
                     modelEl.value = loaded.id;
                     aiSet('ff_ai_model', loaded.id);
                     if (sel) sel.value = loaded.id;
-                    const ctxLen = loaded.loaded_context_length ? ', context ' + Number(loaded.loaded_context_length).toLocaleString() + ' tokens' : '';
-                    statusEl.textContent = 'Using the model loaded in LM Studio: ' + loaded.id + ctxLen + '.';
+                    const ctxLen = loaded.ctx ? ', context ' + Number(loaded.ctx).toLocaleString() + ' tokens' : '';
+                    statusEl.textContent = 'Using the model loaded in ' + info.server + ': ' + loaded.id + ctxLen + '.';
                 } else if (ids.length === 1 && !modelEl.value.trim()){
                     modelEl.value = ids[0];
                     aiSet('ff_ai_model', ids[0]);
                     statusEl.textContent = '1 model available: ' + ids[0] + ' (selected).';
                 } else if (ids.length === 0){
-                    statusEl.textContent = 'No models available. In LM Studio, load a model first.';
+                    statusEl.textContent = aiLocalServer(url, preset) === 'ollama'
+                        ? 'No models available. Pull one first, e.g. "ollama pull llama3.2".'
+                        : 'No models available. In LM Studio, load a model first.';
                 } else {
                     statusEl.textContent = ids.length + ' models available - pick one from the dropdown below.';
                 }
@@ -3402,7 +3443,7 @@ $HtmlContent = @'
                     return;
                 }
                 let msg = (e && e.message) ? e.message : String(e);
-                if (/Failed to fetch|NetworkError|TypeError/i.test(msg)){ msg += aiNetworkHint(url); }
+                if (/Failed to fetch|NetworkError|TypeError/i.test(msg)){ msg += aiNetworkHint(url, preset); }
                 statusEl.textContent = 'Failed: ' + msg;
             }
         }
@@ -3530,7 +3571,7 @@ $HtmlContent = @'
                 entry.error = (e && e.message) ? e.message : String(e);
                 entry.unlockUrl = (e && e.unlockUrl) ? e.unlockUrl : null;
                 if (!entry.unlockUrl && /Failed to fetch|NetworkError|TypeError/i.test(entry.error)){
-                    entry.error += aiNetworkHint(cfg.url);
+                    entry.error += aiNetworkHint(cfg.url, preset);
                 }
             }
             entry.pending = false;
@@ -3547,7 +3588,7 @@ $HtmlContent = @'
             const scope = document.getElementById('aiScope').value;
             const errEl = document.getElementById('aiError');
             errEl.textContent = '';
-            if (!cfg.url || !cfg.model){ errEl.textContent = 'Set a Base URL and Model in AI Settings first (for LM Studio, click Load models).'; return; }
+            if (!cfg.url || !cfg.model){ errEl.textContent = 'Set a Base URL and Model in AI Settings first (for LM Studio or Ollama, click Load models).'; return; }
             if (!cfg.key && !aiKeyOptional(cfg.url, aiCurrentPreset())){ errEl.textContent = 'Enter your API key in AI Settings first.'; return; }
             if (!q){ errEl.textContent = 'Type a question.'; return; }
             aiSaveSettings();
@@ -3722,7 +3763,7 @@ $HtmlContent = @'
             +     '<div></div>'
             +     '<label style="display:flex; align-items:center; cursor:pointer; font-size:0.82rem; color:var(--text-main);"><input type="checkbox" id="aiUseProxy"'+(useProxy?' checked':'')+' style="margin-right:8px;"> Route through local proxy (for gateways without CORS, e.g. GenAI.mil)</label>'
             +   '</div>'
-            +   '<div style="margin-top:10px; font-size:0.78rem; color:var(--text-muted); line-height:1.5;">&#128274; Your key is stored only in <em>this browser</em> (localStorage) &mdash; never written to the dashboard files or committed. Asking a question sends the selected data slice to the endpoint above, so only use an endpoint approved for this data. For <strong>GenAI.mil</strong> or a custom gateway, paste the exact OpenAI-compatible Base URL and model id.<br>Gateways that block browser calls (no CORS headers, e.g. GenAI.mil) need the bundled proxy: run <code>.\\tools\\ff-ai-proxy.ps1</code> (PowerShell, no Python needed) or <code>python tools/ff-ai-proxy.py</code>, open the localhost URL it prints, and tick the box above. Anthropic/OpenAI/Gemini work without it.<br><strong>LM Studio</strong> (local, no key): start its server (Developer tab), turn on <em>Enable CORS</em> in Server Settings, load a model, then pick <em>LM Studio</em> above &mdash; the model is filled in for you. Nothing leaves this machine.</div>'
+            +   '<div style="margin-top:10px; font-size:0.78rem; color:var(--text-muted); line-height:1.5;">&#128274; Your key is stored only in <em>this browser</em> (localStorage) &mdash; never written to the dashboard files or committed. Asking a question sends the selected data slice to the endpoint above, so only use an endpoint approved for this data. For <strong>GenAI.mil</strong> or a custom gateway, paste the exact OpenAI-compatible Base URL and model id.<br>Gateways that block browser calls (no CORS headers, e.g. GenAI.mil) need the bundled proxy: run <code>.\\tools\\ff-ai-proxy.ps1</code> (PowerShell, no Python needed) or <code>python tools/ff-ai-proxy.py</code>, open the localhost URL it prints, and tick the box above. Anthropic/OpenAI/Gemini work without it.<br><strong>LM Studio</strong> (local, no key): start its server (Developer tab), turn on <em>Enable CORS</em> in Server Settings, load a model, then pick <em>LM Studio</em> above &mdash; the model is filled in for you. <strong>Ollama</strong> (local, no key): pull a model (<code>ollama pull llama3.2</code>), open this dashboard from <code>http://localhost</code> (Ollama refuses <code>file://</code> pages unless <code>OLLAMA_ORIGINS</code> allows them), and pick <em>Ollama</em> above. Nothing leaves this machine.</div>'
             + '</details>'
             + '<div style="display:flex; gap:12px; align-items:center; flex-wrap:wrap; margin-bottom:8px;">'
             +   '<label style="font-weight:bold;">Context sent:</label>'
