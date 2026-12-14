@@ -321,7 +321,7 @@ GenAI.mil automatically **locks API keys every 8 hours**. When locked, a request
  ├── 📄 Invoke-DFIRCollection.ps1
  ├── 📄 Architecture.md        (Technical Deep Dive)
  ├── 📁 collection-scripts\    (Payloads deployed to endpoints)
- ├── 📁 playbook\              (Documentation and playbooks)
+ ├── 📁 playbook\              (Documentation and playbooks; the dashboard links to the SANS PDF here, so keep this folder next to index.html when sharing it)
  ├── 📁 tools\                 (local AI proxy: ff-ai-proxy.ps1 / .py, and .cmd launcher)
  ├── 📁 example\               (Self-contained synthetic sample dashboard)
  └── 📁 FlashForensics_Output\ 

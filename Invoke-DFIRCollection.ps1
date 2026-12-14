@@ -522,12 +522,9 @@ if (Test-Path $NetworkPlaybookPath) { $NetworkPlaybookContent = Get-Content $Net
 $HostPlaybookJson = ConvertTo-Json -InputObject "$HostPlaybookContent" -Compress
 $NetworkPlaybookJson = ConvertTo-Json -InputObject "$NetworkPlaybookContent" -Compress
 
-$PdfPlaybookPath = Join-Path -Path $PSScriptRoot -ChildPath "playbook\SANS_DFPS_FOR508_v4.11_0624.pdf"
-$PdfBase64 = ""
-if (Test-Path $PdfPlaybookPath) {
-    $PdfBytes = [System.IO.File]::ReadAllBytes($PdfPlaybookPath)
-    $PdfBase64 = [Convert]::ToBase64String($PdfBytes)
-}
+# The SANS PDF stays a separate file; the dashboard links to it by its path relative to index.html.
+$PdfPlaybookRelPath = "playbook/SANS_DFPS_FOR508_v4.11_0624.pdf"
+$PdfPlaybookPath = Join-Path -Path $PSScriptRoot -ChildPath $PdfPlaybookRelPath
 
 # Generate HTML Dashboard
 $HtmlPath = Join-Path -Path $PSScriptRoot -ChildPath "index.html"
@@ -957,7 +954,7 @@ $HtmlContent = @'
                 <span id="timestampBadge" style="color: var(--text-muted); font-size: 0.875rem;"></span>
             </div>
             <div class="search-container" style="display: flex; align-items: center; gap: 10px;">
-                <input type="text" id="massFilterInput" placeholder="Filter Current Tab..." onkeydown="if(event.key === 'Enter') renderTable(currentTab)" style="border:1px solid var(--glass-border); border-radius:4px; padding:6px 10px; background:var(--bg-color); color:var(--text-main); width: 180px;">
+                <input type="text" id="massFilterInput" placeholder="Filter Current Tab..." onkeydown="if(event.key === 'Enter') { ffResetRowLimits(); renderTable(currentTab); }" style="border:1px solid var(--glass-border); border-radius:4px; padding:6px 10px; background:var(--bg-color); color:var(--text-main); width: 180px;">
                 <input type="text" id="searchInput" placeholder="&#128269; Global Search..." onkeydown="if(event.key === 'Enter') handleSearch(this.value)" style="border:1px solid var(--glass-border); border-radius:4px; padding:6px 10px; background:var(--bg-color); color:var(--text-main); width: 200px;">
                 <button id="columnsBtn" onclick="toggleColumnsMenu()" title="Show / hide columns on this tab" style="background:var(--bg-color); color:var(--text-main); border:1px solid var(--glass-border); border-radius:4px; padding:6px 12px; cursor:pointer; white-space:nowrap;">Columns &#9662;</button>
                 <button id="askAiBtn" onclick="toggleAskAI()" title="Ask AI about the data on the current tab" style="background:#6d28d9; color:white; border:1px solid #6d28d9; border-radius:4px; padding:6px 12px; cursor:pointer; white-space:nowrap;">&#129302; Ask AI</button>
@@ -1352,21 +1349,12 @@ $HtmlContent = @'
             newWin.document.close();
         }
 
-        // Chrome/Edge block top-level navigation to data: URLs, so the bundled PDF
-        // is decoded to a Blob URL (which browsers do allow) and opened in a new tab.
-        const pdfPlaybookData = "/*PDF_BASE64_PLACEHOLDER*/";
+        // The SANS PDF is its own file next to the dashboard (path relative to index.html),
+        // so it is only downloaded when opened instead of being parsed on every page load.
+        const pdfPlaybookPath = "/*PDF_PATH_PLACEHOLDER*/";
         function openPdfPlaybook() {
-            if (!pdfPlaybookData) { alert('The SANS FOR508 PDF was not bundled with this dashboard.'); return; }
-            try {
-                const bin = atob(pdfPlaybookData);
-                const bytes = new Uint8Array(bin.length);
-                for (let i = 0; i < bin.length; i++) { bytes[i] = bin.charCodeAt(i); }
-                const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
-                window.open(url, '_blank');
-                setTimeout(() => URL.revokeObjectURL(url), 60000);
-            } catch (e) {
-                alert('Failed to open the bundled PDF: ' + e.message);
-            }
+            if (!pdfPlaybookPath) { alert('The SANS FOR508 PDF was not found next to this dashboard (expected playbook\\SANS_DFPS_FOR508_v4.11_0624.pdf).'); return; }
+            window.open(pdfPlaybookPath, '_blank');
         }
 
         function renderComputerList() {
@@ -1836,6 +1824,7 @@ $HtmlContent = @'
         function switchTab(tabId) {
             currentTab = tabId;
             columnFilters = {}; // Reset filters on tab switch
+            ffResetRowLimits();
             
             const searchInput = document.getElementById('searchInput');
             if (tabId !== 'SearchResults' && searchInput && searchInput.value) {
@@ -1868,6 +1857,9 @@ $HtmlContent = @'
                 } else {
                     renderTable(tabId);
                 }
+                // A row navigated to is highlighted on this render only.
+                window.navHighlightHash = null;
+                window.navHighlightFound = false;
             }, 50);
         }
         
@@ -1910,6 +1902,7 @@ $HtmlContent = @'
                 currentSortColumn = column;
                 currentSortDirection = 'asc';
             }
+            ffResetRowLimits();
             renderTable(currentTab);
         }
 
@@ -1919,6 +1912,7 @@ $HtmlContent = @'
             } else {
                 columnFilters[column] = value;
             }
+            ffResetRowLimits();
             renderTable(currentTab);
         }
 
@@ -1946,10 +1940,16 @@ $HtmlContent = @'
                 toolHidden = before - arr.length;
             }
 
+            // Read the Known Good and Flagged lists from localStorage once per table, not once per row.
+            let knownGoodHashes = {};
+            try { knownGoodHashes = JSON.parse(localStorage.getItem('dfirKnownGoodHashes') || '{}') || {}; } catch(e) {}
+            const flaggedList = getFlaggedItems();
+            const flaggedByHash = new Map();
+            flaggedList.forEach(f => flaggedByHash.set(hashItem(f.data), f));
+
             // 1.5 Apply Known Good Filter
             const hideKnownGood = document.getElementById('hideKnownGood') ? document.getElementById('hideKnownGood').checked : false;
             if (hideKnownGood) {
-                let knownGoodHashes = JSON.parse(localStorage.getItem('dfirKnownGoodHashes') || '{}');
                 arr = arr.filter(item => {
                     if (!item) return false;
                     const itemHash = hashArtifact(item, currentTab);
@@ -1960,14 +1960,14 @@ $HtmlContent = @'
             // 2. Apply Mass Filter
             const massFilter = document.getElementById('massFilterInput') ? document.getElementById('massFilterInput').value.trim() : '';
             if (massFilter) {
+                const filterText = massFilter
+                    .replace(/\s+AND\s+/g, '&')
+                    .replace(/\s+OR\s+/g, ',')
+                    .replace(/(^|\s+|&|,)NOT\s+/g, '$1!')
+                    .toLowerCase();
                 arr = arr.filter(item => {
                     if (!item) return false;
                     const val = Object.values(item).map(v => v !== null && v !== undefined ? String(v).toLowerCase() : '').join(' ');
-                    let filterText = massFilter
-                        .replace(/\s+AND\s+/g, '&')
-                        .replace(/\s+OR\s+/g, ',')
-                        .replace(/(^|\s+|&|,)NOT\s+/g, '$1!')
-                        .toLowerCase();
                     if (filterText.includes(',')) {
                         return filterText.split(',').some(t => { t = t.trim(); if (!t) return false; if (t.startsWith('!')) return !val.includes(t.substring(1).trim()); return val.includes(t); });
                     } else if (filterText.includes('&')) {
@@ -2034,7 +2034,24 @@ $HtmlContent = @'
 
             // 3. Apply Sorting
             if (currentSortColumn) {
+                // Date columns: parse each value once, not on every comparison.
+                const isDateSort = currentSortColumn !== '_DiffStatus' && (currentSortColumn.includes('Time') || currentSortColumn.includes('Date') || currentSortColumn === 'LastRun');
+                const dateKey = new Map();
+                if (isDateSort) {
+                    arr.forEach(it => {
+                        let v = it ? it[currentSortColumn] : "";
+                        if (v === null || v === undefined) v = "";
+                        const d = parseCustomDate(v);
+                        dateKey.set(it, d ? d.getTime() : 0);
+                    });
+                }
                 arr.sort((a, b) => {
+                    if (isDateSort) {
+                        const numA = dateKey.get(a), numB = dateKey.get(b);
+                        if (numA < numB) return currentSortDirection === 'asc' ? -1 : 1;
+                        if (numA > numB) return currentSortDirection === 'asc' ? 1 : -1;
+                        return 0;
+                    }
                     let valA = a ? a[currentSortColumn] : "";
                     let valB = b ? b[currentSortColumn] : "";
                     
@@ -2152,19 +2169,28 @@ $HtmlContent = @'
                 html += '<th style="width:300px; padding:8px 10px; position:relative;">Analyst Notes<div class="resizer"></div></th>';
             }
             html += '</tr></thead><tbody>';
-            
+
+            let colSpanCount = currentTab !== 'FlaggedItems' ? keys.length + 2 : keys.length;
+            if (window.isDiffMode) colSpanCount += 1;
+            if (currentTab === 'FlaggedItems') colSpanCount += 1;
+
             if (arr.length === 0) {
-                html += `<tr><td colspan="${keys.length + (window.isDiffMode ? 2 : 1)}"><div class="empty-state">All items are hidden by your filters.</div></td></tr>`;
+                html += `<tr><td colspan="${colSpanCount}"><div class="empty-state">All items are hidden by your filters.</div></td></tr>`;
             } else {
             window.renderedItems = window.renderedItems || {};
-            arr.forEach(item => {
-                const trId = 'tr-' + Math.random().toString(36).substr(2, 9);
-                window.renderedItems[trId] = { system: selectedHostname, category: currentTab, data: item, timestamp: (typeof currentComputer !== 'undefined' && currentComputer ? (currentComputer.Timestamp || '') : '') };
-                
-                const itemHash = hashArtifact(item, currentTab);
+            const rowTab = currentTab;
+            const rowSystem = selectedHostname;
+            const rowTimestamp = (typeof currentComputer !== 'undefined' && currentComputer ? (currentComputer.Timestamp || '') : '');
+            const isFlaggedTab = rowTab === 'FlaggedItems';
+            const buildRow = (item) => {
+                let html = '';
+                const trId = 'tr-' + (++window.ffRowSeq);
+                const itemHash = hashArtifact(item, rowTab);
                 const isHighlighted = (window.navHighlightHash && window.navHighlightHash === itemHash);
-                const isFlagged = item && isItemFlagged(item);
-                
+                if (isHighlighted) window.navHighlightFound = true;
+                window.renderedItems[trId] = { system: rowSystem, category: rowTab, data: item, timestamp: rowTimestamp, keys: keys };
+                const isFlagged = item && flaggedByHash.has(hashItem(item));
+
                 let rowStyle = '';
                 if (isHighlighted) {
                     rowStyle = 'background: rgba(74, 222, 128, 0.2);';
@@ -2173,23 +2199,22 @@ $HtmlContent = @'
                 } else if (window.isDiffMode && item && item._DiffStatus === 'Removed') {
                     rowStyle = 'background: rgba(220, 53, 69, 0.1); border-left: 3px solid #dc3545; opacity: 0.7;';
                 }
-                
+
                 html += `<tr id="${isHighlighted ? 'highlight-row' : trId}" style="${rowStyle}">`;
-                if (currentTab !== 'FlaggedItems') {
+                if (!isFlaggedTab) {
                     if (isFlagged) {
                         html += `<td style="text-align:center; vertical-align:top;" onclick="toggleFlag('${trId}', event)"><span style="cursor:pointer; color:var(--danger); font-size:1.2rem;" title="Flag Item">&#128681;</span></td>`;
                     } else {
                         html += `<td style="text-align:center; vertical-align:top;" onclick="toggleFlag('${trId}', event)"><span style="cursor:pointer; color:var(--text-muted); opacity:0.3; font-size:1.2rem;" onmouseover="this.style.opacity=1" onmouseout="this.style.opacity=0.3" title="Flag Item">&#9873;</span></td>`;
                     }
-                    
-                    let knownGoodHashes = JSON.parse(localStorage.getItem('dfirKnownGoodHashes') || '{}');
+
                     if (knownGoodHashes[itemHash]) {
                         html += `<td style="text-align:center; vertical-align:top;" onclick="toggleKnownGood('${trId}', event)"><span style="cursor:pointer; color:#28a745; font-size:1.2rem;" title="Marked as Known Good">&#10004;</span></td>`;
                     } else {
                         html += `<td style="text-align:center; vertical-align:top;" onclick="toggleKnownGood('${trId}', event)"><span style="cursor:pointer; color:var(--text-muted); opacity:0.3; font-size:1.2rem;" onmouseover="this.style.opacity=1" onmouseout="this.style.opacity=0.3" title="Mark as Known Good">&#10004;</span></td>`;
                     }
                 }
-                
+
                 if (window.isDiffMode) {
                     let diffBadge = '';
                     if (item && item._DiffStatus === 'Added') diffBadge = '<span style="color: #28a745; font-weight:bold;">+ Added</span>';
@@ -2197,7 +2222,7 @@ $HtmlContent = @'
                     else diffBadge = '<span style="color: var(--text-muted);">Unchanged</span>';
                     html += `<td style="text-align:center; vertical-align:top;">${diffBadge}</td>`;
                 }
-                
+
                 keys.forEach((key, kIdx) => {
                     let val = item ? item[key] : null;
                     if (val && typeof val === 'object' && val.value_enum !== undefined && val.Value !== undefined) val = val.Value;
@@ -2215,8 +2240,8 @@ $HtmlContent = @'
                         html += `<td>
                                    <div style="display:flex; justify-content:space-between; align-items:flex-start;">
                                        <div>
-                                           <span style="cursor:pointer; color:var(--accent); font-weight:bold; margin-right:10px; font-family:monospace;" 
-                                                 onclick="const e=document.getElementById('${trId}-exp'); e.style.display=e.style.display==='none'?'table-row':'none'; this.innerText=e.style.display==='none'?'[+]':'[-]'; event.stopPropagation();">${isHighlighted ? '[-]' : '[+]'}</span>
+                                           <span style="cursor:pointer; color:var(--accent); font-weight:bold; margin-right:10px; font-family:monospace;"
+                                                 onclick="ffToggleExpand('${trId}', this, ${colSpanCount}, event)">${isHighlighted ? '[-]' : '[+]'}</span>
                                            <div class="td-content" style="display:inline-block; vertical-align:top;">${escapeHtml(val)}</div>
                                        </div>
                                        <button onclick="copyToClipboard(this, event)" style="background:none; border:none; color:var(--text-muted); cursor:pointer; margin-left:5px; font-size:1.1rem; opacity:0.5;" onmouseover="this.style.opacity=1" onmouseout="this.style.opacity=0.5" title="Copy cell contents">&#128203;</button>
@@ -2231,43 +2256,112 @@ $HtmlContent = @'
                                  </td>`;
                     }
                 });
-                
-                if (currentTab === 'FlaggedItems') {
+
+                if (isFlaggedTab) {
                     const strHash = item._originalHash || '';
-                    const flags = getFlaggedItems();
-                    const flagObj = flags.find(f => hashItem(f.data) === strHash);
+                    const flagObj = flaggedByHash.get(strHash);
                     const noteStr = flagObj && flagObj.notes ? escapeHtml(flagObj.notes) : '';
-                    
+
                     html += `<td style="vertical-align:top; width:300px;">
                         <textarea class="notes-textarea" data-hash="${escapeHtml(strHash)}" onchange="updateFlaggedNote(this)" placeholder="Add notes here..." style="width:100%; min-width:200px; height:60px; background:rgba(0,0,0,0.3); border:1px solid var(--glass-border); color:var(--text-main); border-radius:4px; padding:5px; resize:vertical; font-family:inherit; font-size:0.85rem;">${noteStr}</textarea>
                     </td>`;
                 }
-                
+
                 html += '</tr>';
-                
-                let colSpanCount = currentTab !== 'FlaggedItems' ? keys.length + 2 : keys.length;
-                if (window.isDiffMode) colSpanCount += 1;
-                if (currentTab === 'FlaggedItems') colSpanCount += 1;
-                html += `<tr id="${trId}-exp" style="display:${isHighlighted ? 'table-row' : 'none'}; background: rgba(0,0,0,0.2);">
-                           <td colspan="${colSpanCount}" style="padding:15px; border-left: 3px solid var(--accent);">
-                             <div style="max-height:400px; overflow-y:auto; white-space:pre-wrap; font-family:monospace; color:var(--text);">`;
-                
-                keys.forEach(k => {
-                    let v = item ? item[k] : "";
-                    if (v && typeof v === 'object' && v.value_enum !== undefined && v.Value !== undefined) v = v.Value;
-                    html += `<strong style="color:var(--accent-hover);">${escapeHtml(k)}:</strong> ${escapeHtml(v)}<br>`;
-                });
-                
-                html += `    </div>
-                           </td>
-                         </tr>`;
-            });
-            
-            // clear highlight after rendering
-            window.navHighlightHash = null;
+                // The detail row is built on first click (ffToggleExpand), except for a row
+                // navigated to from elsewhere, which opens already expanded.
+                if (isHighlighted) html += ffExpandRowHtml(trId, colSpanCount);
+                return html;
+            };
+
+            // Render the first page only; the rest comes in with "Load more".
+            const limitKey = rowTab + '|' + groupId;
+            let limit = Math.max(FF_PAGE_SIZE, window.ffRowLimits[limitKey] || 0);
+            if (window.navHighlightHash && !window.navHighlightFound) {
+                // Make sure a row navigated to from elsewhere is on the rendered page.
+                const hitIdx = arr.findIndex(it => hashArtifact(it, rowTab) === window.navHighlightHash);
+                if (hitIdx >= limit) limit = Math.ceil((hitIdx + 1) / FF_PAGE_SIZE) * FF_PAGE_SIZE;
+            }
+            limit = Math.min(limit, arr.length);
+            for (let i = 0; i < limit; i++) html += buildRow(arr[i]);
+            if (limit < arr.length) {
+                const tableId = window.ffTables.length;
+                window.ffTables.push({ rows: arr, buildRow: buildRow, shown: limit, limitKey: limitKey, colSpan: colSpanCount });
+                html += ffLoadMoreRowHtml(tableId);
+            }
             }
             html += '</tbody></table>';
             return html;
+        }
+
+        // ---- Paged rendering ("Load more") ----
+        const FF_PAGE_SIZE = 500;
+        window.ffRowSeq = 0;
+        window.ffTables = [];       // tables on screen that still have rows to load
+        window.ffRowLimits = {};    // rows shown per tab/table; kept across re-renders of the same view
+
+        // Start a fresh render: forget rows from the previous render (they are no longer on screen).
+        function ffResetRenderState() {
+            window.renderedItems = {};
+            window.ffTables = [];
+        }
+        // A new view (tab, filter or sort change) starts again from the first page.
+        function ffResetRowLimits() { window.ffRowLimits = {}; }
+
+        function ffLoadMoreRowHtml(tableId) {
+            const t = window.ffTables[tableId];
+            const remaining = t.rows.length - t.shown;
+            return `<tr class="ff-load-more"><td colspan="${t.colSpan}" style="text-align:center; padding:12px;">
+                        <span style="color:var(--text-muted); margin-right:12px;">Showing ${t.shown.toLocaleString()} of ${t.rows.length.toLocaleString()} rows</span>
+                        <button onclick="ffLoadMore(${tableId}, this, false)" style="background:var(--accent); color:white; border:none; padding:6px 14px; border-radius:4px; cursor:pointer; font-weight:bold;">Load ${Math.min(FF_PAGE_SIZE, remaining).toLocaleString()} more</button>
+                        <button onclick="ffLoadMore(${tableId}, this, true)" style="background:none; color:var(--text-muted); border:1px solid var(--glass-border); padding:6px 14px; border-radius:4px; cursor:pointer; margin-left:6px;">Load all (${remaining.toLocaleString()})</button>
+                    </td></tr>`;
+        }
+
+        function ffLoadMore(tableId, btn, all) {
+            const t = window.ffTables[tableId];
+            if (!t) return;
+            const tr = btn.closest('tr');
+            const next = all ? t.rows.length : Math.min(t.shown + FF_PAGE_SIZE, t.rows.length);
+            let html = '';
+            for (let i = t.shown; i < next; i++) html += t.buildRow(t.rows[i]);
+            tr.insertAdjacentHTML('beforebegin', html);
+            t.shown = next;
+            window.ffRowLimits[t.limitKey] = next;
+            if (t.shown < t.rows.length) {
+                tr.insertAdjacentHTML('afterend', ffLoadMoreRowHtml(tableId));
+            }
+            tr.remove();
+        }
+
+        function ffExpandRowHtml(trId, colSpan) {
+            const rec = window.renderedItems[trId];
+            const item = rec ? rec.data : null;
+            let html = `<tr id="${trId}-exp" style="display:table-row; background: rgba(0,0,0,0.2);">
+                           <td colspan="${colSpan}" style="padding:15px; border-left: 3px solid var(--accent);">
+                             <div style="max-height:400px; overflow-y:auto; white-space:pre-wrap; font-family:monospace; color:var(--text);">`;
+            ((rec && rec.keys) || []).forEach(k => {
+                let v = item ? item[k] : "";
+                if (v && typeof v === 'object' && v.value_enum !== undefined && v.Value !== undefined) v = v.Value;
+                html += `<strong style="color:var(--accent-hover);">${escapeHtml(k)}:</strong> ${escapeHtml(v)}<br>`;
+            });
+            html += `    </div>
+                           </td>
+                         </tr>`;
+            return html;
+        }
+
+        function ffToggleExpand(trId, toggle, colSpan, event) {
+            if (event) event.stopPropagation();
+            let exp = document.getElementById(trId + '-exp');
+            if (!exp) {
+                const row = toggle.closest('tr');
+                row.insertAdjacentHTML('afterend', ffExpandRowHtml(trId, colSpan));
+                toggle.innerText = '[-]';
+                return;
+            }
+            exp.style.display = exp.style.display === 'none' ? 'table-row' : 'none';
+            toggle.innerText = exp.style.display === 'none' ? '[+]' : '[-]';
         }
 
         function sanitizeValue(val) {
@@ -2318,6 +2412,7 @@ $HtmlContent = @'
         }
 
         function renderTable(tabName) {
+            ffResetRenderState();
             const container = document.getElementById('tableContainer');
             renderPrivBanner();
             if (!currentComputer && !window.isCompareMode) return;
@@ -3577,12 +3672,6 @@ $HtmlContent = @'
             renderFlaggedItems();
         }
 
-        function isItemFlagged(item) {
-            const flags = getFlaggedItems();
-            const str = hashItem(item);
-            return flags.some(f => hashItem(f.data) === str);
-        }
-
         function toggleHideKnownGood(isChecked) {
             localStorage.setItem('dfirHideKnownGood', isChecked);
             renderTable(currentTab);
@@ -3642,6 +3731,7 @@ $HtmlContent = @'
         }
 
         function renderFlaggedItems() {
+            ffResetRenderState();
             const container = document.getElementById('tableContainer');
             const flags = getScopedFlaggedItems();
 
@@ -4469,11 +4559,10 @@ $CollectorSourceContent = ""
 if (Test-Path $CollectorSourcePath) { $CollectorSourceContent = Get-Content $CollectorSourcePath -Raw }
 $CollectorSourceJson = ConvertTo-Json -InputObject "$CollectorSourceContent" -Compress
 $HtmlContent = $HtmlContent.Replace('/*COLLECTOR_SOURCE_PLACEHOLDER*/', "const ffsCollectorSource = $CollectorSourceJson;")
-if ($PdfBase64) {
-    # Inject raw base64 into the JS variable; the dashboard decodes it to a Blob URL on click.
-    $HtmlContent = $HtmlContent.Replace('/*PDF_BASE64_PLACEHOLDER*/', $PdfBase64)
+if (Test-Path $PdfPlaybookPath) {
+    $HtmlContent = $HtmlContent.Replace('/*PDF_PATH_PLACEHOLDER*/', $PdfPlaybookRelPath)
 } else {
-    $HtmlContent = $HtmlContent.Replace('/*PDF_BASE64_PLACEHOLDER*/', "")
+    $HtmlContent = $HtmlContent.Replace('/*PDF_PATH_PLACEHOLDER*/', "")
 }
 
 $HtmlContent | Out-File -FilePath $HtmlPath -Encoding UTF8

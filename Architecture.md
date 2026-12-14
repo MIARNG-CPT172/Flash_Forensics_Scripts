@@ -96,6 +96,13 @@ The Python payload relies heavily on executing native Linux binaries via `subpro
 
 The dashboard (`index.html`) is a Single-Page Application (SPA) built with Vanilla Javascript and CSS. It loads `data.js` into memory via a `<script>` tag mapping to `const dfirData`.
 
+### Rendering Large Tables
+*   **Paged rows ("Load more")**: each table renders its first 500 rows (`FF_PAGE_SIZE`). A footer row offers **Load 500 more** and **Load all**; extra rows are appended in place rather than re-rendering the table. The number of rows loaded is kept when the same view re-renders (e.g. marking an item Known Good) and starts over on a tab, sort or filter change. A row reached through navigation (Search results, Timeline) is always included in the first render.
+*   **Detail rows on demand**: a row's expanded `[+]` view is built the first time it is opened, not up front.
+*   **Per-table, not per-row, lookups**: the Known Good and Flagged lists are read from `localStorage` once per table; date sort keys are parsed once per row before sorting.
+*   **Render state is reset each render** (`ffResetRenderState`), so row records from tables no longer on screen are released.
+*   **SANS PDF is a separate file**: the dashboard opens `playbook/SANS_DFPS_FOR508_v4.11_0624.pdf` by relative path instead of embedding it as base64, which keeps `index.html` around 0.4 MB.
+
 ### Global Search & Column Filtering
 The filtering engine supports logical operators (`AND`, `OR`, `NOT`).
 1.  **Tokenization**: The query string is split via Regex into distinct terms. `AND`/`&`/` ` are intersection requirements. `OR`/`,` are union requirements. `NOT`/`!` are exclusion requirements.
