@@ -1,7 +1,7 @@
 // =====================================================================
-// Flash Forensics - modern UI shell (index-modern.html)
+// Flash Forensics - dashboard layout (inlined into index.html at build time)
 // Runs after the dashboard script. It does not re-implement any feature:
-// it moves the existing elements (tabs, host list, compare controls,
+// it moves the page's elements (tabs, host list, compare controls,
 // playbook links) into a new layout and wraps a few dashboard functions
 // to keep the new pieces (host switcher, category counts) up to date.
 // =====================================================================
@@ -107,10 +107,6 @@
             d.appendChild(body);
             footer.appendChild(d);
         }
-        const classic = el('a', 'm-classic-link', '&#8617; Classic UI');
-        classic.href = 'index.html' + location.search;
-        classic.title = 'Open the original dashboard layout (same data)';
-        footer.appendChild(classic);
 
         brand.insertAdjacentElement('afterend', switcher);
         switcher.insertAdjacentElement('afterend', nav);

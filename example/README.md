@@ -4,7 +4,7 @@ A **fully synthetic** sample dashboard for demoing and testing Flash Forensics â
 
 ## How to use
 
-Open **`example/index.html`** in a browser (double-click, or serve the folder). It loads `example/data.js`, which contains three sample datasets:
+Open **`example/index.html`** in a browser (double-click, or serve the folder). It loads `example/data/manifest.js` and one data file per collection from `example/data/`, three sample datasets in all:
 
 | Host | OS | Timestamp | Notes |
 |------|----|-----------|-------|

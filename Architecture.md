@@ -104,6 +104,9 @@ The dashboard (`index.html`) is a Single-Page Application (SPA) built with Vanil
 *   **Load all**: *Options > Data Files > Load all data files*, the *Load all data files on open* setting (`localStorage` `ffsLoadAllOnOpen`), or `index.html?load=all` queue every file, after the selected host's.
 *   **Fallback**: with no manifest, the page loads a single `data.js` (`const dfirData = [...]`) and treats everything as loaded.
 
+### Layout (`dashboard-ui/`)
+The page template in `Invoke-DFIRCollection.ps1` holds the markup and all dashboard logic. The build inlines `dashboard-ui/dashboard.css` and `dashboard-ui/dashboard.js` into `index.html` (still a single file). `dashboard.js` re-implements nothing: it sets `body.ui-modern`, moves the template's own elements into the layout (the category tabs into a grouped sidebar navigation, the host list and Compare controls into a host-switcher popover, the playbook links into the sidebar footer), and wraps a few global functions (`selectDataset`, `switchTab`, `renderPrivBanner`, ...) to keep the host switcher, per-category row counts and banner toggle current. Because function declarations are properties of `window`, the wrappers also catch inline `onclick` handlers and internal calls. A `MutationObserver` on the table container marks time columns after each render so dates stay on one line. `dashboard.css` restyles through the template's CSS variables and, where the dashboard script writes inline styles, attribute selectors.
+
 ### Rendering Large Tables
 *   **Paged rows ("Load more")**: each table renders its first 500 rows (`FF_PAGE_SIZE`). A footer row offers **Load 500 more** and **Load all**; extra rows are appended in place rather than re-rendering the table. The number of rows loaded is kept when the same view re-renders (e.g. marking an item Known Good) and starts over on a tab, sort or filter change. A row reached through navigation (Search results, Timeline) is always included in the first render.
 *   **Detail rows on demand**: a row's expanded `[+]` view is built the first time it is opened, not up front.
@@ -122,7 +125,7 @@ When a user selects "Diff Timelines", the dashboard dynamically compares a **Bas
 
 1.  **`hashArtifact(obj, tabName)` Function**: 
     To accurately match artifacts across time, ephemeral data (noise) must be discarded. The Javascript engine defines a specific array of `compareGroupKeys` per tab. 
-    *Example: For the `Processes` tab, the engine explicitly only hashes `['Name', 'Path', 'CommandLine', 'SHA256', 'Signer']`. It discards `ProcessId` and `CreationDate`.*
+    *Example: For the `Processes` tab, the engine explicitly only hashes `['Name', 'Path', 'CommandLine', 'SHA256', 'Signer']`. It discards `ProcessId` and `CreationDate`.* Diff mode and Compare mode start from the same per-tab defaults (`getDefaultCompareKeys`).
 2.  **`computeDiff(baseArr, targetArr, tabName)` Logic**:
     *   Generates the hash for every object in both arrays.
     *   **Added**: Hashes present in `targetMap` but missing from `baseMap`.

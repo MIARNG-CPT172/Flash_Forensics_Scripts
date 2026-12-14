@@ -1,9 +1,9 @@
 /* =====================================================================
-   Flash Forensics - modern UI (index-modern.html)
-   Layered on top of the classic dashboard's styles; every rule is scoped
-   to body.ui-modern, so index.html is unaffected. Many elements are built
-   with inline styles in the dashboard script, hence the !important rules
-   on attribute selectors below.
+   Flash Forensics - dashboard styles (inlined into index.html at build time)
+   Layered on top of the base styles in the page template; rules are scoped
+   to body.ui-modern, which dashboard.js sets. Many elements are built with
+   inline styles in the dashboard script, hence the !important rules on
+   attribute selectors below.
    ===================================================================== */
 
 body.ui-modern {
@@ -186,8 +186,6 @@ body.ui-modern .m-nav .tab[data-tab="FlaggedItems"] { color: #f7a1a1 !important;
 .m-sidebar-footer details a { display: block; padding: 3px 0; color: var(--accent-hover) !important; }
 .m-sidebar-footer details h3 { display: none; }
 .m-sidebar-footer details > div > div { padding: 0 !important; margin: 0 !important; border: none !important; }
-.m-classic-link { display: inline-block; margin-top: 6px; padding: 4px; color: var(--text-faint); text-decoration: none; }
-.m-classic-link:hover { color: var(--text-main); }
 
 /* ----------------------------------------------------------------- Header */
 body.ui-modern .header {
@@ -364,7 +362,7 @@ body.ui-modern tr:hover td span[onclick^="ffToggleExpand"] { color: var(--accent
 /* Keep the toggle and the first value on one line. */
 body.ui-modern td div:has(> span[onclick^="ffToggleExpand"]) { display: flex; align-items: baseline; min-width: 0; }
 body.ui-modern td div:has(> span[onclick^="ffToggleExpand"]) > span { flex: none; }
-/* Time columns (marked by modern.js) stay on one line. */
+/* Time columns (marked by dashboard.js) stay on one line. */
 body.ui-modern th.m-time { min-width: 160px; }
 body.ui-modern tr[id$="-exp"] > td {
     background: #0c1016 !important;

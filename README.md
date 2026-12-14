@@ -2,19 +2,23 @@
 
 An agentless Digital Forensics and Incident Response (DFIR) collection tool built entirely in PowerShell. This suite gathers forensic artifacts from local or remote Windows endpoints—and natively via SSH from Linux endpoints—compiling them into an HTML dashboard for cross-platform analysis.
 
+![Flash Forensics dashboard: Processes on a Windows host, with an unsigned svch0st.exe flagged and expanded](docs/screenshots/processes.jpg)
+
+*Screenshots use the synthetic [`example/`](example/) dataset.*
+
 ## Features
 
 - **Cross-Platform & Agentless**: Collects from Windows (via WinRM `Invoke-Command` or locally) and Linux (via native `ssh.exe` pipe), requiring zero agent installations.
 - **Concurrent Execution**: Deploys payloads across multiple systems in parallel utilizing PowerShell background jobs (`Start-Job`) for lightning fast collections.
 - **Fileless Linux Execution**: The Python payload (`Get-LinuxDFIRSystemData.py`) is piped directly into the remote Linux system's memory over SSH. No scripts are dropped to the disk of the target!
-- **Interactive HTML Dashboard**: Automatically generates an HTML dashboard (`index.html`) that works completely offline without a web server. Features a collapsible sidebar to maximize screen real-estate.
+- **Interactive HTML Dashboard**: Automatically generates an HTML dashboard (`index.html`) that works completely offline, opened from disk or served over HTTP. Artifact categories are grouped in the sidebar with row counts for the selected collection, and a searchable host switcher scales to large host counts. The sidebar collapses via `☰` to maximize table space.
 - **Smart Temporal Filtering**: Automatically scales data collection windows (e.g., pulling 5 days of event logs/execution evidence for a new host, but only 2 days for previously scanned hosts) to drastically reduce collection time and duplicate data. Event logs use a separate budget for each event ID, and the dashboard flags any ID that hit it.
 - **Analyst Collection Log**: Automatically maintains a timestamped CSV log (`Analyst_Collection_Log_YYYY-MM-DD.csv`) mapping hostnames, OS types, execution duration, and statuses.
-- **Triage Flagging & Analyst Notes**: Bookmark suspicious items directly in the dashboard using the 🚩 icon on any row. Flagged items persist across sessions. The Flagged Items tab includes an editable **Analyst Notes** column that saves your notes locally. You can export the flagged items and your notes to a CSV for incident reports.
+- **Triage Flagging & Analyst Notes**: Bookmark suspicious items directly in the dashboard using the 🚩 icon at the start of any row (row actions appear when you hover a row). Flagged items persist across sessions. The Flagged Items tab includes an editable **Analyst Notes** column that saves your notes locally. You can export the flagged items and your notes to a CSV for incident reports.
 - **Hide Tool-Run Artifacts (on by default)**: Running a collection leaves traces on the target: its own PowerShell script-block log entries (4104/4103), the analyst's WinRM/SSH logon, the collector's process tree and sockets, and SSH/sudo auth lines. The dashboard recognizes these and hides them so they don't bury real findings. A note above each table shows how many were hidden; untick **Options > Hide Tool-Run Artifacts** to show them. See **[Tool-Run Artifacts](#tool-run-artifacts)** below.
 - **Hunt Query Builder (KQL / ES|QL)**: Turn your flagged items into an enterprise-wide IOC sweep for an ELK stack or Security Onion. Hashes, IPs, domains, paths, command lines, accounts and more are mapped to ECS fields and emitted as a copy-ready KQL or ES|QL query. See **[Hunt Query Builder](#hunt-query-builder-kql--esql)** below.
-- **Dynamic UI**: Resizable table columns that persist across tab switches and pagination, plus a **Columns** button to show/hide individual columns per tab — each tab remembers its own hidden columns across navigation.
-- **Compare Mode (All Hosts)**: Toggle "Compare Mode" in the sidebar to stack data across multiple systems. The dashboard filters out ephemeral noise (like PIDs and Timestamps) to group identical artifacts across systems. Items are automatically sorted by frequency, sorting unique outliers to the top.
+- **Dynamic UI**: Resizable table columns that persist across tab switches and pagination, a **Filters** button that shows per-column filter boxes, and a **Columns** button to show/hide individual columns per tab — each tab remembers its own hidden columns across navigation. Press `/` to jump to Global Search.
+- **Compare Mode (All Hosts)**: Tick **Enable Compare Mode** in the host switcher (top of the sidebar) to stack data across multiple systems. The dashboard filters out ephemeral noise (like PIDs and Timestamps) to group identical artifacts across systems. Items are automatically sorted by frequency, sorting unique outliers to the top.
 - **Dataset Diff Mode (Single Host)**: Compare changes on a single machine between multiple timelines. Click "Diff Timelines" when viewing a host to select a Base and Target dataset. The dashboard computes the differences, highlighting new items in green (Added) and missing items in red (Removed).
 - **Temporal Datasets**: Each run creates a timestamped dataset folder (e.g., `Host-YYYY-MM-DD_HHMMZ`), allowing you to review and compare historical captures of the same system. Dataset times are UTC. Windows datasets collected before this was fixed recorded host-local time; their offset was never stored, so the dashboard labels them **"(host local time)"** instead of guessing. The same applies to file/registry artifact times (Prefetch, Amcache, SRUM, Jump Lists, Recycle Bin, LastLogon, PowerShell history): new collections record them as UTC (`CollectionContext.TimeFormat = "UTC"`), and the collection banner warns when a Windows dataset predates this.
 - **Global Search**: Search across all categories on a specific system or sweep across all collected systems globally (both latest datasets and all-time history).
@@ -120,11 +124,23 @@ This rebuilds the `data\` folder from those JSON files and replaces whatever was
 Every time you run a collection, each host's results are saved as a new file under `data\` and added to the dashboard without touching earlier collections. Collections on the same host add a new timestamped dataset.
 
 1. Double-click **`index.html`** in the root directory to open it in your default web browser.
-2. Select any Windows or Linux dataset from the left sidebar to view its artifacts. The sidebar can be collapsed via the `☰` icon to maximize table space.
+2. Pick a host from the **host switcher** at the top of the sidebar (type to filter, Enter to open the first match), then a category from the sidebar. If a host has several collections, choose one from the drop-down next to its name.
 
-### New UI (preview)
+### Dashboard layout
 
-Every build also writes **`index-modern.html`**: the same dashboard, data and features with a redesigned layout. Categories are grouped in the sidebar with row counts, a searchable host switcher replaces the host list, and the tables are denser (column filters behind **Filters**, row actions on hover). Press `/` to jump to Global Search. Its styles and layout script live in `dashboard-ui\` (`modern.css`, `modern.js`). Switch between the two from **Options > Try the new UI** and **Classic UI** in the new sidebar. `index.html` is unchanged.
+- **Sidebar**: the host switcher (host, OS, number of collections; Compare mode lives here too), then the artifact categories grouped as Overview, Execution & Persistence, Network, Accounts, Logs & Security, and System. Each category shows its row count for the selected collection; empty ones are dimmed. Playbooks are at the bottom.
+- **Top bar**: the collection picker and **Diff Timelines**, *Filter this view*, Global Search (`/`), **Filters**, **Columns**, **🤖 Ask AI**, and **Options**.
+- **Collection banner**: who collected the data and with what privilege; warnings such as a truncated event-log window sit behind its *notes* toggle.
+- **Tables**: the flag, Known Good and copy actions appear when you hover a row; `[+]` expands every field of a row.
+
+The page is built from a template in `Invoke-DFIRCollection.ps1` plus `dashboard-ui\dashboard.css` and `dashboard-ui\dashboard.js`, which the build inlines into `index.html`.
+
+![Event Logs grouped by Event ID, with the host switcher open](docs/screenshots/event-logs.jpg)
+
+**Process Tree** (under Overview) draws parent/child process chains with each process's network connections and services as badges:
+
+![Process Tree: powershell.exe spawning svch0st.exe with an established connection](docs/screenshots/process-tree.jpg)
+
 
 ### Data files and large environments
 
@@ -144,6 +160,10 @@ If you run the collection script on the same system multiple times, the dashboar
 2. Click the **Diff Timelines** button that appears in the top navigation bar.
 3. Select a **Base** (older) dataset and a **Target** (newer) dataset.
 4. The dashboard will automatically compare the two datasets and inject a **Diff** column into the tables. This allows you to see which artifacts were `+ Added`, `- Removed`, or `Unchanged`. You can also filter directly on these statuses using the column dropdown!
+
+Items are matched by what identifies them, not by volatile values: a process by name, path, command line, hash and signer (not PID or start time), a service by name, path, start mode and state, and so on. Below, a restart changed every PID, but only the new `svch0st.exe` is reported:
+
+![Diff Timelines on Processes: one process added, the rest unchanged](docs/screenshots/diff.jpg)
 
 ## Tool-Run Artifacts
 
@@ -169,9 +189,11 @@ The collectors record their own PID and true UTC start time in `CollectionContex
 
 Once you've flagged suspicious items on one host, the next question is usually *"where else is this?"* The **🔎 Build Hunt Query (KQL / ES|QL)** button on the **Flagged** tab answers that by generating a search you can paste straight into Kibana, Discover, or Security Onion Hunt.
 
-1. Flag items with the 🚩 icon on any row (Processes, Network Connections, Scheduled Tasks, Event Logs, etc.).
+1. Flag items with the 🚩 icon at the start of any row (Processes, Network Connections, Scheduled Tasks, Event Logs, etc.); it appears when you hover the row.
 2. Open the **Flagged** tab. The builder uses what the tab is showing: the current host, or every host when **Include all hosts and historical datasets** is ticked.
 3. Click **🔎 Build Hunt Query**, tune the indicators, pick **KQL** or **ES|QL**, and click **Copy**.
+
+![Flagged tab with an analyst note, Export to CSV and Build Hunt Query](docs/screenshots/flagged.jpg)
 
 ### What gets extracted
 
@@ -334,8 +356,8 @@ GenAI.mil automatically **locks API keys every 8 hours**. When locked, a request
 ```text
 📁 flash-forensics-scripts\
  ├── 📄 index.html             (The interactive dashboard)
- ├── 📄 index-modern.html      (Preview of the redesigned dashboard, same data)
- ├── 📁 dashboard-ui\          (Styles and layout script for index-modern.html)
+ ├── 📁 dashboard-ui\          (Dashboard styles and layout script, inlined into index.html at build time)
+ ├── 📁 docs\screenshots\      (README screenshots, taken from the example dataset)
  ├── 📁 data\                  (Dashboard data: manifest.js plus one .js file per collection)
  ├── 📄 Invoke-DFIRCollection.ps1
  ├── 📄 Architecture.md        (Technical Deep Dive)
@@ -379,12 +401,12 @@ You can build complex queries by combining terms with operators:
 
 *Note: You can type the capitalized words (`AND`, `OR`, `NOT`) directly into the search boxes, or use their symbolic equivalents (`&`, `,`, `!`).*
 
-### Global Search Engine (Top Right)
-By default, the global search box sweeps across **all** categories on the currently selected dataset, treating each row as a single document.
+### Global Search Engine (Top Bar)
+By default, the global search box sweeps across **all** categories on the currently selected dataset, treating each row as a single document. Press `/` anywhere to jump to it. The scope options below are under **Options > Global Search Scope**.
 - **Search Latest (All Systems)**: Performs a cross-system hunt across the most recent dataset for every collected machine.
 - **Search All Datasets (All Time)**: Performs a historical hunt across every single dataset ever collected.
 
 ### Advanced Column Filters
-Every column header in the data tables has a built-in filter text box with an advanced **Filter Builder**.
+Click **Filters** in the top bar to show a filter box under every column header, each with an advanced **Filter Builder**. The boxes stay visible while any column filter is active.
 - Clicking the `▼` icon next to any column filter opens the Filter Builder dropdown.
 - This dropdown acts as a quick-select menu to automatically inject **AND**, **OR**, and **NOT** conditions into your current column filter.
