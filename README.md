@@ -113,13 +113,26 @@ If you have a folder full of `*-DFIR_Data.json` files collected previously (or p
 ```powershell
 .\Invoke-DFIRCollection.ps1 -BuildDashboardOnly
 ```
+This rebuilds the `data\` folder from those JSON files and replaces whatever was in it.
 
 ## Viewing the Results
 
-Every time you run a collection, the data is appended into your dashboard without overwriting previous hosts. Collections on the same host append a new timestamped dataset.
+Every time you run a collection, each host's results are saved as a new file under `data\` and added to the dashboard without touching earlier collections. Collections on the same host add a new timestamped dataset.
 
 1. Double-click **`index.html`** in the root directory to open it in your default web browser.
 2. Select any Windows or Linux dataset from the left sidebar to view its artifacts. The sidebar can be collapsed via the `☰` icon to maximize table space.
+
+### Data files and large environments
+
+The dashboard opens with only a small index of all collections (`data\manifest.js`) and loads a collection's file (`data\<HOST>_<yyyyMMdd>_<HHmmss>Z.js`) the first time you view it. Diff, Compare, and *Search All Datasets* load the files they need first, with a progress note in the bottom-right corner. Large tables show 500 rows at a time, with **Load 500 more** and **Load all** buttons at the bottom.
+
+To have everything in memory up front, choose **Options ⚙ > Data Files > Load all data files**. Tick **Load all data files on open** to do that every time, or open `index.html?load=all`. Startup is slower, but after that nothing waits on a download.
+
+**Sharing over a LAN:** serve the folder with `python -m http.server 8000` and have analysts open `http://<your-ip>:8000/` (add `?load=all` to load everything up front). Only `index.html` and the manifest are downloaded at first; each data file is fetched once, when it is first needed.
+
+**Copying the dashboard:** keep `index.html`, the `data\` folder, and `playbook\` (for the SANS PDF) together.
+
+**Upgrading from a single `data.js`:** the next collection run converts it into per-collection files automatically and keeps the original as `data.legacy.js`; delete that once the dashboard looks right. Until it is converted, the dashboard still opens the old `data.js`.
 
 ### Timeline Diffing (Historical Comparison)
 If you run the collection script on the same system multiple times, the dashboard automatically stacks your datasets. You can compare changes over time using the built-in diff engine:
@@ -246,7 +259,7 @@ Because the assistant overlays the tab you are viewing, the "current tab" scope 
 - **Current host + current tab (all timelines)** — that tab's data from every temporal capture of the host, each tagged with its timestamp (great for *"what changed on this tab over time"*).
 - **Current host, all categories** — the entire selected dataset.
 - **Current host, all categories (all timelines)** — every dataset of the host, in full.
-- **Everything loaded (all hosts)** — all datasets for all hosts.
+- **Everything loaded (all hosts)** — all datasets for all hosts whose data files are loaded (the label says how many; use *Load all data files* to include the rest).
 
 A live size readout (approx. characters / tokens) is shown, with a warning past ~500K characters, so nothing is sent silently.
 
@@ -317,7 +330,7 @@ GenAI.mil automatically **locks API keys every 8 hours**. When locked, a request
 ```text
 📁 flash-forensics-scripts\
  ├── 📄 index.html             (The interactive dashboard)
- ├── 📄 data.js                (The JSON payload containing all system data)
+ ├── 📁 data\                  (Dashboard data: manifest.js plus one .js file per collection)
  ├── 📄 Invoke-DFIRCollection.ps1
  ├── 📄 Architecture.md        (Technical Deep Dive)
  ├── 📁 collection-scripts\    (Payloads deployed to endpoints)

@@ -3,3 +3,5 @@ FlashForensics_Output/
 /data.js
 .git_commit_msg.txt
 __pycache__/
+/data/
+/data.legacy.js

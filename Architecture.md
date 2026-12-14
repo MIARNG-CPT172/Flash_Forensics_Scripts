@@ -11,7 +11,7 @@ Flash Forensics operates on a hub-and-spoke model where a central **Orchestrator
 1. **Orchestrator**: Executes locally on the analyst's machine. Manages concurrency, remote connections (`WinRM` / `OpenSSH`), and payload injection.
 2. **Payloads**: Dedicated, standalone scripts (`Get-DFIRSystemData.ps1` and `Get-LinuxDFIRSystemData.py`) that perform the actual OS-level API calls and binary executions.
 3. **Data Return**: Data is serialized as JSON (`ConvertTo-Json -Depth 5` or `json.dumps()`), returned via remote runspace output streams or `stdout`, and saved to disk.
-4. **Compilation & Storage**: The orchestrator writes the standalone JSON payload to `FlashForensics_Output`. Simultaneously, it implements an **O(1) String Concatenation** regex algorithm to directly append the raw JSON payload into a localized `data.js` database. This eliminates O(n) disk I/O parsing and maintains a persistent standalone `index.html` Single-Page Application (SPA).
+4. **Compilation & Storage**: The orchestrator writes the standalone JSON payload to `FlashForensics_Output`. It also writes each collection to its own dashboard data file, `data/<HOST>_<yyyyMMdd>_<HHmmss>Z.js`, and updates `data/manifest.js`, a small index of every collection. Earlier collections are never re-read or rewritten, so a run costs the same however many collections the dashboard already holds. A single `data.js` from earlier versions is split into this layout on the next run (kept as `data.legacy.js`).
 5. **Analyst Collection Log**: Maintains a daily CSV (`Analyst_Collection_Log_YYYY-MM-DD.csv`) mapping hostnames, OS, and statuses.
 
 ---
@@ -21,7 +21,7 @@ Flash Forensics operates on a hub-and-spoke model where a central **Orchestrator
 The orchestrator leverages PowerShell Remoting (`Invoke-Command -AsJob`) to pass the script block of `Get-DFIRSystemData.ps1` to the target. To prevent WinRM connection timeouts from silently hanging the script on offline or Linux endpoints, the orchestrator implements a lightning-fast pre-flight TCP socket check on ports 5985 and 5986 with a 1-second timeout. Execution is handled via **Parallel Background Jobs** (`Start-Job` and `Invoke-Command -AsJob`), allowing asynchronous data collection across hundreds of nodes simultaneously with live CLI progress tracking.
 
 ### Dynamic Collection Windows
-The orchestrator parses the existing `data.js` payload to identify previously scanned hosts. It implements a smart temporal filter, requesting **5 days** of historical data (Event Logs, Prefetch, PS History) for new hosts, and only **2 days** for repeat hosts, drastically improving collection speed.
+The orchestrator reads `data/manifest.js` (or a not-yet-converted `data.js`) to identify previously scanned hosts. It implements a smart temporal filter, requesting **5 days** of historical data (Event Logs, Prefetch, PS History) for new hosts, and only **2 days** for repeat hosts, drastically improving collection speed.
 
 ### Explicit Collection Mechanisms
 *   **System Information**: Uses WMI/CIM classes: `Get-CimInstance Win32_OperatingSystem` and `Win32_ComputerSystem`. IP addresses are pulled via `Get-NetIPAddress -AddressFamily IPv4`.
@@ -94,7 +94,15 @@ The Python payload relies heavily on executing native Linux binaries via `subpro
 
 ## 4. HTML Dashboard Logic & UI Engine
 
-The dashboard (`index.html`) is a Single-Page Application (SPA) built with Vanilla Javascript and CSS. It loads `data.js` into memory via a `<script>` tag mapping to `const dfirData`.
+The dashboard (`index.html`) is a Single-Page Application (SPA) built with Vanilla Javascript and CSS. It loads its data through `<script>` tags, so it works opened from disk (`file://`) as well as served over HTTP; browsers block `fetch()` of local files, which is why the data files are JavaScript rather than `.json`.
+
+### Data Files & On-Demand Loading
+*   **`data/manifest.js`** sets `window.ffsManifest`: one entry per collection with its id, file, size, and the small fields the UI needs before the data arrives (`ComputerName`, `Timestamp`, `CollectionContext`, `SystemInfo`). The host list, OS detection, dataset times, privilege banner and collector-trace recognition all work from it.
+*   **`data/<id>.js`** calls `ffsRegisterDataset(id, {...})` with the collection as a plain object literal. In current V8 an object literal parses 2-3x faster than `JSON.parse` of the same data in a string, and it is the smallest encoding.
+*   **Stubs**: every collection starts as a stub object built from its manifest entry. Loading a file fills the same object in place (`Object.assign`), so references held elsewhere stay valid; then dates are normalized and collector traces tagged (`ffsPrepareDataset`).
+*   **Gates**: tab switches, table renders and Global Search call `ffsWhenReady(datasets, retry)` with the datasets the view reads: the selected one, both sides of a diff, the newest of each host in Compare mode, or all of them for *Search All Datasets*. Anything missing is loaded (3 files at a time) and the view re-runs. The AI assistant only sends loaded collections and says how many that is.
+*   **Load all**: *Options > Data Files > Load all data files*, the *Load all data files on open* setting (`localStorage` `ffsLoadAllOnOpen`), or `index.html?load=all` queue every file, after the selected host's.
+*   **Fallback**: with no manifest, the page loads a single `data.js` (`const dfirData = [...]`) and treats everything as loaded.
 
 ### Rendering Large Tables
 *   **Paged rows ("Load more")**: each table renders its first 500 rows (`FF_PAGE_SIZE`). A footer row offers **Load 500 more** and **Load all**; extra rows are appended in place rather than re-rendering the table. The number of rows loaded is kept when the same view re-renders (e.g. marking an item Known Good) and starts over on a tab, sort or filter change. A row reached through navigation (Search results, Timeline) is always included in the first render.

@@ -79,6 +79,108 @@ if ($ComputerCsvPath) {
     }
 }
 
+# ---------------------------------------------------------------------------
+# Dashboard data files: one JS file per collection under data\, plus data\manifest.js
+# (host, time, collection context and file size of every collection). The dashboard
+# loads the manifest at startup and a collection's file only when it is needed, or all
+# of them with "Load all data files". Files are <script> includes (not fetched JSON), so
+# the dashboard works opened from disk as well as served over HTTP.
+# ---------------------------------------------------------------------------
+$DashboardDataDir = Join-Path -Path $PSScriptRoot -ChildPath "data"
+$ManifestPath = Join-Path -Path $DashboardDataDir -ChildPath "manifest.js"
+$LegacyDataJsPath = Join-Path -Path $PSScriptRoot -ChildPath "data.js"
+$Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+function Get-FfsDatasetId {
+    param($Result)
+    $HostName = "$($Result.ComputerName)"
+    if (-not $HostName) { $HostName = "$($Result.PSComputerName)" }
+    if (-not $HostName) { $HostName = "Unknown" }
+    $HostName = $HostName -replace '[^A-Za-z0-9._-]', '_'
+    $Stamp = ""
+    if ($Result.CollectionContext -and $Result.CollectionContext.StartTimeUtc) { $Stamp = "$($Result.CollectionContext.StartTimeUtc)" }
+    if (-not $Stamp) { $Stamp = "$($Result.Timestamp)" }
+    $Digits = ($Stamp -replace '\D', '')
+    if ($Digits.Length -ge 12) {
+        $Digits = $Digits.Substring(0, [Math]::Min(14, $Digits.Length))
+    } else {
+        $Digits = (Get-Date).ToUniversalTime().ToString("yyyyMMddHHmmss")
+    }
+    return "$HostName" + "_" + $Digits.Substring(0, 8) + "_" + $Digits.Substring(8) + "Z"
+}
+
+# Writes one collection to data\<id>.js and returns its manifest entry.
+function Write-FfsDataset {
+    param($Result)
+    $Id = Get-FfsDatasetId -Result $Result
+    $Json = ConvertTo-Json -InputObject $Result -Depth 10 -Compress
+    $FilePath = Join-Path -Path $DashboardDataDir -ChildPath "$Id.js"
+    [System.IO.File]::WriteAllText($FilePath, "ffsRegisterDataset(`"$Id`", $Json);`n", $Utf8NoBom)
+    $Bytes = (Get-Item -LiteralPath $FilePath).Length
+    # Small fields the dashboard needs before the file itself is loaded (host list, OS,
+    # dataset times, privilege banner, collector-trace recognition).
+    $Meta = [ordered]@{
+        ComputerName      = $Result.ComputerName
+        PSComputerName    = $Result.PSComputerName
+        Timestamp         = $Result.Timestamp
+        CollectionContext = $Result.CollectionContext
+        SystemInfo        = $Result.SystemInfo
+    }
+    return [pscustomobject][ordered]@{ id = $Id; file = "data/$Id.js"; bytes = $Bytes; meta = $Meta }
+}
+
+function Read-FfsManifest {
+    if (-not (Test-Path -LiteralPath $ManifestPath)) { return @() }
+    $Text = [System.IO.File]::ReadAllText($ManifestPath)
+    if ($Text -notmatch '(?s)^\s*window\.ffsManifest\s*=\s*(.*?);?\s*$') { return @() }
+    # Windows PowerShell 5.1 emits a JSON array as one object; ForEach-Object unrolls it.
+    try { return @($Matches[1] | ConvertFrom-Json | ForEach-Object { $_ }) } catch {
+        Write-Warning "Could not read $ManifestPath; it will be rebuilt from this run only. $_"
+        return @()
+    }
+}
+
+function Write-FfsManifest {
+    param([object[]]$Entries)
+    # Drop entries whose data file is gone, keep one entry per id, oldest first.
+    $Seen = @{}
+    $Kept = @()
+    foreach ($E in @($Entries)) {
+        if (-not $E -or $Seen.ContainsKey($E.id)) { continue }
+        if (-not (Test-Path -LiteralPath (Join-Path -Path $DashboardDataDir -ChildPath "$($E.id).js"))) { continue }
+        $Seen[$E.id] = $true
+        $Kept += $E
+    }
+    $Json = ConvertTo-Json -InputObject @($Kept) -Depth 10 -Compress
+    if (-not $Json -or $Json -eq 'null') { $Json = '[]' }
+    [System.IO.File]::WriteAllText($ManifestPath, "window.ffsManifest = $Json;`n", $Utf8NoBom)
+    return $Kept.Count
+}
+
+# Splits a single-file data.js from earlier versions into per-collection files (once).
+function Convert-FfsLegacyDataJs {
+    if (-not (Test-Path -LiteralPath $LegacyDataJsPath)) { return }
+    if (Test-Path -LiteralPath $ManifestPath) { return }
+    Write-Output "Converting data.js into per-collection files under data\ ..."
+    try {
+        $Text = [System.IO.File]::ReadAllText($LegacyDataJsPath)
+        if ($Text -notmatch '(?s)^\s*const dfirData\s*=\s*(.*?);?\s*$') { throw "unexpected data.js format" }
+        $Body = $Matches[1] -creplace '"value"\s*:', '"value_enum":'
+        $Legacy = @($Body | ConvertFrom-Json | ForEach-Object { $_ })
+        $Entries = @()
+        foreach ($Item in $Legacy) { if ($Item) { $Entries += Write-FfsDataset -Result $Item } }
+        $Count = Write-FfsManifest -Entries $Entries
+        $Backup = Join-Path -Path (Split-Path -Parent $LegacyDataJsPath) -ChildPath "data.legacy.js"
+        Move-Item -LiteralPath $LegacyDataJsPath -Destination $Backup -Force
+        Write-Output "  Converted $Count collection(s). The old file was kept as data.legacy.js; delete it once the dashboard looks right."
+    } catch {
+        Write-Warning "Could not convert data.js ($_). It was left in place; the dashboard will keep using it until data\manifest.js exists."
+    }
+}
+
+if (-not (Test-Path -LiteralPath $DashboardDataDir)) { New-Item -ItemType Directory -Path $DashboardDataDir | Out-Null }
+if (-not $BuildDashboardOnly) { Convert-FfsLegacyDataJs }
+
 $Results = @()
 
 if ($BuildDashboardOnly) {
@@ -106,14 +208,18 @@ if ($BuildDashboardOnly) {
         exit
     }
     
-    $DataJsPath = Join-Path -Path $PSScriptRoot -ChildPath "data.js"
-    $DataJsContent = ""
-    if (Test-Path $DataJsPath) {
-        $DataJsContent = Get-Content $DataJsPath -Raw
+    # Hosts already in the dashboard get a shorter event-log window (2 days instead of 5).
+    $KnownHosts = @{}
+    foreach ($E in (Read-FfsManifest)) {
+        if ($E.meta.ComputerName) { $KnownHosts["$($E.meta.ComputerName)".ToLowerInvariant()] = $true }
+        if ($E.meta.PSComputerName) { $KnownHosts["$($E.meta.PSComputerName)".ToLowerInvariant()] = $true }
     }
+    $LegacyDataJsContent = ""
+    if (Test-Path -LiteralPath $LegacyDataJsPath) { $LegacyDataJsContent = [System.IO.File]::ReadAllText($LegacyDataJsPath) }
     $EventDaysMap = @{}
     foreach ($Comp in $ComputerName) {
-        if ($DataJsContent -match "`"ComputerName`":`"$Comp`"" -or $DataJsContent -match "`"PSComputerName`":`"$Comp`"") {
+        if ($KnownHosts.ContainsKey("$Comp".ToLowerInvariant()) -or
+            ($LegacyDataJsContent -and ($LegacyDataJsContent -match "`"ComputerName`":`"$Comp`"" -or $LegacyDataJsContent -match "`"PSComputerName`":`"$Comp`""))) {
             $EventDaysMap[$Comp] = 2
         } else {
             $EventDaysMap[$Comp] = 5
@@ -478,37 +584,28 @@ if ($Results.Count -eq 0) {
 
 Write-Output "Generating HTML Dashboard..."
 
-Write-Output "Updating HTML Dashboard (data.js)..."
-
-$DataJsPath = Join-Path -Path $PSScriptRoot -ChildPath "data.js"
+Write-Output "Updating dashboard data files (data\)..."
 
 if ($BuildDashboardOnly) {
-    # Full rebuild if building dashboard only
-    $CombinedJson = ConvertTo-Json -InputObject @($Results) -Depth 10 -Compress
-    "const dfirData = $CombinedJson;" | Out-File -FilePath $DataJsPath -Encoding UTF8
+    # Full rebuild from the JSON files in the output folder: replaces every data file.
+    $Entries = @()
+    foreach ($Result in $Results) { $Entries += Write-FfsDataset -Result $Result }
+    $KeepFiles = @{}
+    foreach ($E in $Entries) { $KeepFiles["$($E.id).js"] = $true }
+    Get-ChildItem -LiteralPath $DashboardDataDir -Filter "*.js" -File |
+        Where-Object { $_.Name -ne "manifest.js" -and -not $KeepFiles.ContainsKey($_.Name) } |
+        Remove-Item -Force
+    $Count = Write-FfsManifest -Entries $Entries
 } else {
-    # O(1) String Append for speed on large datasets
-    $NewJson = ConvertTo-Json -InputObject @($Results) -Depth 10 -Compress
-    $NewJsonTrimmed = $NewJson.Trim() -replace '^\[', '' -replace '\]$', ''
-    
-    if (-not [string]::IsNullOrWhiteSpace($NewJsonTrimmed)) {
-        if (Test-Path $DataJsPath) {
-            $FileContent = Get-Content $DataJsPath -Raw
-            if ($FileContent -match '(?s)^const dfirData = \[(.*)\];?\s*$') {
-                $ExistingContent = $matches[1]
-                if ([string]::IsNullOrWhiteSpace($ExistingContent)) {
-                    "const dfirData = [$NewJsonTrimmed];" | Out-File -FilePath $DataJsPath -Encoding UTF8
-                } else {
-                    "const dfirData = [$ExistingContent,$NewJsonTrimmed];" | Out-File -FilePath $DataJsPath -Encoding UTF8
-                }
-            } else {
-                "const dfirData = [$NewJsonTrimmed];" | Out-File -FilePath $DataJsPath -Encoding UTF8
-            }
-        } else {
-            "const dfirData = [$NewJsonTrimmed];" | Out-File -FilePath $DataJsPath -Encoding UTF8
-        }
+    # Each collection is its own file, so existing collections are never re-read or rewritten.
+    $Entries = @(Read-FfsManifest)
+    foreach ($Result in $Results) {
+        $New = Write-FfsDataset -Result $Result
+        $Entries = @($Entries | Where-Object { $_.id -ne $New.id }) + $New
     }
+    $Count = Write-FfsManifest -Entries $Entries
 }
+Write-Output "Dashboard data: $Count collection(s) in $DashboardDataDir"
 
 # Read Playbooks
 $HostPlaybookPath = Join-Path -Path $PSScriptRoot -ChildPath "playbook\Host_Analyst_Playbook.md"
@@ -992,6 +1089,13 @@ $HtmlContent = @'
                             <input type="checkbox" id="searchAllDatasets" style="margin-right:8px;" onchange="handleSearch(document.getElementById('searchInput').value)">
                             Search All Datasets (All Time)
                         </label>
+                        <div style="font-size:0.7rem; text-transform:uppercase; letter-spacing:0.05em; color:var(--text-muted); margin:10px 0 6px; padding-top:8px; border-top:1px solid var(--glass-border);">Data Files</div>
+                        <div id="ffsDataStatus" style="color:var(--text-muted); font-size:0.8rem; padding:2px 0 6px;"></div>
+                        <button onclick="ffsLoadAllData()" title="Download every collection's data file now, so switching hosts, Compare, Diff and all-host search run without waiting" style="background:var(--accent); color:white; border:none; border-radius:4px; padding:5px 10px; cursor:pointer; font-size:0.8rem; font-weight:bold;">Load all data files</button>
+                        <label style="color:var(--text-main); font-size:0.85rem; display:flex; align-items:center; cursor:pointer; padding:6px 0 4px;" title="Load every data file when the dashboard opens (slower start, then no waiting). Same as opening index.html?load=all">
+                            <input type="checkbox" id="ffsLoadAllOnOpenCb" style="margin-right:8px;" onchange="ffsSetLoadAllOnOpen(this.checked)">
+                            Load all data files on open
+                        </label>
                     </div>
                 </div>
             </div>
@@ -1033,7 +1137,7 @@ $HtmlContent = @'
     </div>
 
     <!-- Load the DFIR Data generated by the PowerShell script -->
-    <script src="data.js"></script>
+    <script src="data/manifest.js"></script>
     <!-- Collector source (filled at build time) - its own script so it is defined before initApp() runs -->
     <script>/*COLLECTOR_SOURCE_PLACEHOLDER*/</script>
     <script>
@@ -1265,11 +1369,223 @@ $HtmlContent = @'
             renderTable(tabName);
         }
 
-        if (typeof dfirData === 'undefined') {
-            document.getElementById('tableContainer').innerHTML = '<div class="empty-state" style="color:var(--danger)">Error: data.js could not be loaded or is empty. Ensure Invoke-DFIRCollection.ps1 finished successfully.</div>';
-        } else {
-            initApp();
+        // ---- Dashboard data files ----
+        // data/manifest.js lists every collection (window.ffsManifest). Each collection is its own
+        // data/<id>.js file, which calls ffsRegisterDataset(id, {...}) when its <script> runs.
+        // Until a file is loaded its dataset is a stub carrying only the manifest's small fields
+        // (host, times, CollectionContext, SystemInfo); the stub object is filled in place when
+        // the file arrives, so every reference to it stays valid. An older single data.js
+        // (const dfirData = [...]) still works: everything in it counts as loaded.
+        window.ffsIncoming = {};
+        window.ffsAllDatasets = [];
+        window.ffsHostRuns = {};
+        window.ffsLoadQueue = [];
+        window.ffsLoadActive = 0;
+        window.ffsLoadStats = { total: 0, done: 0, bytesTotal: 0, bytesDone: 0, failed: [] };
+
+        function ffsRegisterDataset(id, data) { window.ffsIncoming[id] = data; }
+
+        function ffsIsLoaded(ds) { return !ds || !ds._ffs || ds._ffs.state === 'loaded'; }
+
+        function ffsMakeStub(entry) {
+            const ds = Object.assign({}, entry.meta || {});
+            Object.defineProperty(ds, '_ffs', { value: { id: entry.id, file: entry.file, bytes: entry.bytes || 0, state: 'stub', promise: null }, enumerable: false, writable: true });
+            return ds;
         }
+
+        function ffsCleanDates(obj) {
+            if (!obj) return;
+            if (Array.isArray(obj)) {
+                obj.forEach(ffsCleanDates);
+            } else if (typeof obj === 'object') {
+                for (let key in obj) {
+                    if (typeof obj[key] === 'string' && (obj[key].startsWith('/Date(') || obj[key].startsWith('Date('))) {
+                        try {
+                            const match = obj[key].match(/\d+/);
+                            if (match) {
+                                const d = new Date(parseInt(match[0]));
+                                if (!isNaN(d)) obj[key] = d.toISOString().replace('T', ' ').substring(0, 19) + ' UTC';
+                            }
+                        } catch(e) {}
+                    } else if (typeof obj[key] === 'object') {
+                        ffsCleanDates(obj[key]);
+                    }
+                }
+            }
+        }
+
+        function ffsHostName(ds, idx) { return ds.ComputerName || ds.PSComputerName || `Unknown-${idx}`; }
+
+        // Once a dataset's full data is present: normalize dates and tag collector traces.
+        function ffsPrepareDataset(ds) {
+            ffsCleanDates(ds);
+            const idx = window.ffsAllDatasets.indexOf(ds);
+            const name = ffsHostName(ds, idx);
+            try { markToolArtifacts(ds, window.ffsHostRuns[name]); } catch(e) { console.warn('[FFS] tool-artifact tagging failed', e); }
+        }
+
+        function ffsLoadOne(ds) {
+            if (ffsIsLoaded(ds)) return Promise.resolve(ds);
+            if (ds._ffs.promise) return ds._ffs.promise;
+            const st = window.ffsLoadStats;
+            st.total++; st.bytesTotal += ds._ffs.bytes;
+            ds._ffs.promise = new Promise((resolve, reject) => {
+                window.ffsLoadQueue.push({ ds, resolve, reject });
+                ffsPumpQueue();
+            });
+            ffsRenderLoadStatus();
+            return ds._ffs.promise;
+        }
+
+        // A few files at a time: enough to keep a LAN link busy without flooding it.
+        function ffsPumpQueue() {
+            while (window.ffsLoadActive < 3 && window.ffsLoadQueue.length) {
+                const job = window.ffsLoadQueue.shift();
+                window.ffsLoadActive++;
+                const ds = job.ds, meta = ds._ffs;
+                const s = document.createElement('script');
+                s.src = meta.file;
+                const finish = (err) => {
+                    window.ffsLoadActive--;
+                    s.remove();
+                    const st = window.ffsLoadStats;
+                    st.done++; st.bytesDone += meta.bytes;
+                    if (err) {
+                        meta.promise = null;  // allow a retry
+                        st.failed.push(meta.file);
+                        job.reject(err);
+                    } else {
+                        job.resolve(ds);
+                    }
+                    ffsRenderLoadStatus();
+                    ffsPumpQueue();
+                };
+                s.onload = () => {
+                    const data = window.ffsIncoming[meta.id];
+                    delete window.ffsIncoming[meta.id];
+                    if (!data) { finish(new Error(meta.file + ' did not contain collection ' + meta.id)); return; }
+                    Object.assign(ds, data);
+                    meta.state = 'loaded';
+                    ffsPrepareDataset(ds);
+                    finish(null);
+                };
+                s.onerror = () => finish(new Error('Could not load ' + meta.file + ' (is the data folder next to index.html?)'));
+                document.head.appendChild(s);
+            }
+        }
+
+        function ffsLoadMany(list) {
+            return Promise.all((list || []).filter(d => d).map(ffsLoadOne));
+        }
+
+        function ffsLoadAllData() {
+            return ffsLoadMany(window.ffsAllDatasets).catch(err => { console.warn('[FFS]', err); });
+        }
+
+        // Datasets the current view reads: the selected dataset, both sides of a diff, or the
+        // newest dataset of every host selected in Compare mode.
+        function ffsViewDatasets() {
+            const list = [];
+            const add = d => { if (d && list.indexOf(d) === -1) list.push(d); };
+            if (window.isCompareMode) {
+                window.selectedHosts.forEach(h => add((groupedSystems[h] || [])[0]));
+            } else if (window.isDiffMode) {
+                const runs = groupedSystems[selectedHostname] || [];
+                add(runs.find(r => r.Timestamp === window.diffBaseTs) || runs[0]);
+                add(runs.find(r => r.Timestamp === window.diffTargetTs) || runs[0]);
+            } else {
+                add(currentComputer);
+            }
+            return list;
+        }
+
+        function ffsSearchDatasets() {
+            const all = document.getElementById('searchAllDatasets') ? document.getElementById('searchAllDatasets').checked : false;
+            const latest = document.getElementById('searchLatestAllSystems') ? document.getElementById('searchLatestAllSystems').checked : false;
+            if (all) return window.ffsAllDatasets.slice();
+            if (latest) return Object.keys(groupedSystems).map(n => groupedSystems[n][0]).filter(d => d);
+            return [currentComputer];
+        }
+
+        // If any of `list` is not loaded yet: show a loading note, load it, then call `retry`
+        // and return true (the caller stops). Returns false when everything is already there.
+        function ffsWhenReady(list, retry) {
+            const missing = (list || []).filter(d => d && !ffsIsLoaded(d));
+            if (!missing.length) return false;
+            const mb = (missing.reduce((a, d) => a + d._ffs.bytes, 0) / 1048576).toFixed(1);
+            const container = document.getElementById('tableContainer');
+            if (container) {
+                container.innerHTML = `<div class="empty-state"><div style="margin: 0 auto 15px auto; width:40px; height:40px; border:4px solid var(--glass-border); border-top:4px solid var(--accent); border-radius:50%; animation:spin 1s linear infinite;"></div>Loading ${missing.length} data file${missing.length === 1 ? '' : 's'} (${mb} MB)...</div>`;
+            }
+            ffsLoadMany(missing).then(() => retry(), err => {
+                if (container) container.innerHTML = `<div class="empty-state" style="color:var(--danger)">${escapeHtml(err && err.message ? err.message : String(err))}<br><br><button onclick="switchTab(currentTab)" style="background:var(--accent); color:white; border:none; padding:6px 14px; border-radius:4px; cursor:pointer;">Retry</button></div>`;
+            });
+            return true;
+        }
+
+        function ffsLoadedCounts() {
+            const all = window.ffsAllDatasets;
+            const loaded = all.filter(ffsIsLoaded);
+            const bytes = all.reduce((a, d) => a + (d._ffs ? d._ffs.bytes : 0), 0);
+            return { loaded: loaded.length, total: all.length, mb: (bytes / 1048576).toFixed(1) };
+        }
+
+        // Bottom-right progress note while files load; the Options menu shows the totals.
+        function ffsRenderLoadStatus() {
+            const st = window.ffsLoadStats;
+            let el = document.getElementById('ffsLoadToast');
+            const busy = st.done < st.total;
+            if (!el && busy) {
+                el = document.createElement('div');
+                el.id = 'ffsLoadToast';
+                el.style.cssText = 'position:fixed; right:16px; bottom:16px; z-index:2000; background:var(--bg-color); color:var(--text-main); border:1px solid var(--glass-border); border-radius:6px; padding:10px 14px; font-size:0.85rem; box-shadow:0 6px 18px rgba(0,0,0,0.4); min-width:240px;';
+                document.body.appendChild(el);
+            }
+            if (el) {
+                if (busy) {
+                    const pct = st.bytesTotal ? Math.round(100 * st.bytesDone / st.bytesTotal) : 0;
+                    el.innerHTML = `Loading data files: ${st.done} / ${st.total} &middot; ${(st.bytesDone / 1048576).toFixed(1)} / ${(st.bytesTotal / 1048576).toFixed(1)} MB
+                        <div style="margin-top:6px; height:4px; background:var(--glass-border); border-radius:2px;"><div style="width:${pct}%; height:4px; background:var(--accent); border-radius:2px;"></div></div>`;
+                } else {
+                    el.remove();
+                    if (st.failed.length) console.warn('[FFS] data files that failed to load:', st.failed);
+                    // A batch is finished: start the next one's counter from zero.
+                    window.ffsLoadStats = { total: 0, done: 0, bytesTotal: 0, bytesDone: 0, failed: [] };
+                }
+            }
+            const status = document.getElementById('ffsDataStatus');
+            if (status) {
+                const c = ffsLoadedCounts();
+                status.textContent = window.ffsManifest
+                    ? `${c.loaded} of ${c.total} collection${c.total === 1 ? '' : 's'} loaded (${c.mb} MB in all)`
+                    : 'Single data.js: everything is loaded';
+            }
+        }
+
+        function ffsSetLoadAllOnOpen(on) {
+            try { localStorage.setItem('ffsLoadAllOnOpen', on ? 'true' : 'false'); } catch(e) {}
+            if (on) ffsLoadAllData();
+        }
+
+        function ffsLoadAllOnOpen() {
+            if (/[?&]load=all\b/.test(location.search)) return true;
+            try { return localStorage.getItem('ffsLoadAllOnOpen') === 'true'; } catch(e) { return false; }
+        }
+
+        function ffsStart() {
+            if (window.ffsManifest) { initApp(); return; }
+            // No manifest: fall back to a single data.js from an earlier version.
+            const s = document.createElement('script');
+            s.src = 'data.js';
+            const fail = () => {
+                document.getElementById('tableContainer').innerHTML = '<div class="empty-state" style="color:var(--danger)">Error: no dashboard data found (data/manifest.js or data.js). Ensure Invoke-DFIRCollection.ps1 finished successfully and the data folder is next to index.html.</div>';
+            };
+            s.onload = () => { if (typeof dfirData === 'undefined') fail(); else initApp(); };
+            s.onerror = fail;
+            document.head.appendChild(s);
+        }
+
+        ffsStart();
 
         function toggleCompareMode(enabled) {
             window.isCompareMode = enabled;
@@ -1407,7 +1723,11 @@ $HtmlContent = @'
         }
 
         function initApp() {
-            let systems = Array.isArray(dfirData) ? dfirData : [dfirData];
+            // Manifest: one stub per collection, filled when its file loads. Single data.js: all loaded.
+            let systems = window.ffsManifest
+                ? (Array.isArray(window.ffsManifest) ? window.ffsManifest : [window.ffsManifest]).map(ffsMakeStub)
+                : (Array.isArray(dfirData) ? dfirData : [dfirData]);
+            window.ffsAllDatasets = systems;
             
             const storedHideKnownGood = localStorage.getItem('dfirHideKnownGood') === 'true';
             const hideKnownGoodCb = document.getElementById('hideKnownGood');
@@ -1419,30 +1739,10 @@ $HtmlContent = @'
             const hideToolCb = document.getElementById('hideToolArtifacts');
             if (hideToolCb) hideToolCb.checked = storedHideTool;
             
-            function cleanDates(obj) {
-                if (!obj) return;
-                if (Array.isArray(obj)) {
-                    obj.forEach(cleanDates);
-                } else if (typeof obj === 'object') {
-                    for (let key in obj) {
-                        if (typeof obj[key] === 'string' && (obj[key].startsWith('/Date(') || obj[key].startsWith('Date('))) {
-                            try {
-                                const match = obj[key].match(/\d+/);
-                                if (match) {
-                                    const d = new Date(parseInt(match[0]));
-                                    if (!isNaN(d)) obj[key] = d.toISOString().replace('T', ' ').substring(0, 19) + ' UTC';
-                                }
-                            } catch(e) {}
-                        } else if (typeof obj[key] === 'object') {
-                            cleanDates(obj[key]);
-                        }
-                    }
-                }
-            }
-            cleanDates(systems);
+            ffsCleanDates(systems);  // stubs too: their SystemInfo comes from the manifest
             // Every recorded collection per host, so each dataset can also recognize traces left by
             // earlier runs (their logons, module loads) that fall inside its event window.
-            const hostRuns = {};
+            const hostRuns = window.ffsHostRuns = {};
             systems.forEach((s, idx) => {
                 const ctx = (s && s.CollectionContext) || {};
                 const start = ffsParseTime(ctx.StartTimeUtc);
@@ -1450,7 +1750,9 @@ $HtmlContent = @'
                 const name = s.ComputerName || s.PSComputerName || `Unknown-${idx}`;
                 (hostRuns[name] = hostRuns[name] || []).push({ start, user: String(ctx.User || '').replace(/^.*\\/, '').toLowerCase() });
             });
+            // Collections loaded later are tagged as they arrive (ffsPrepareDataset).
             systems.forEach((s, idx) => {
+                if (!ffsIsLoaded(s)) return;
                 const name = s.ComputerName || s.PSComputerName || `Unknown-${idx}`;
                 try { markToolArtifacts(s, hostRuns[name]); } catch(e) { console.warn('[FFS] tool-artifact tagging failed', e); }
             });
@@ -1486,6 +1788,12 @@ $HtmlContent = @'
             if (Object.keys(groupedSystems).length > 0) {
                 selectHostname(Object.keys(groupedSystems)[0]);
             }
+
+            const loadAllCb = document.getElementById('ffsLoadAllOnOpenCb');
+            if (loadAllCb) loadAllCb.checked = ffsLoadAllOnOpen();
+            ffsRenderLoadStatus();
+            // The selected host's file was queued first; the rest follow behind it.
+            if (window.ffsManifest && ffsLoadAllOnOpen()) ffsLoadAllData();
         }
 
         function toggleDiffMode() {
@@ -1705,6 +2013,7 @@ $HtmlContent = @'
                 previousTab = currentTab;
             }
             
+            if (ffsWhenReady(ffsSearchDatasets(), () => handleSearch(query))) return;
             performSearch(query);
             switchTab('SearchResults');
         }
@@ -1718,7 +2027,7 @@ $HtmlContent = @'
             let systemsToSearch = [];
             
             if (searchAllTime) {
-                systemsToSearch = Array.isArray(dfirData) ? dfirData : [dfirData];
+                systemsToSearch = window.ffsAllDatasets.slice();
             } else if (searchLatestAll) {
                 Object.keys(groupedSystems).forEach(name => {
                     if (groupedSystems[name].length > 0) {
@@ -1846,6 +2155,8 @@ $HtmlContent = @'
             }
             
             setTimeout(() => {
+                // Load the data files this view needs first (no-op once they are loaded).
+                if (ffsWhenReady(ffsViewDatasets(), () => { if (currentTab === tabId) switchTab(tabId); })) return;
                 if (document.getElementById('searchInput').value) {
                     renderSearchResults();
                 } else if (tabId === 'Timeline') {
@@ -2413,6 +2724,7 @@ $HtmlContent = @'
 
         function renderTable(tabName) {
             ffResetRenderState();
+            if (ffsWhenReady(ffsViewDatasets(), () => { if (currentTab === tabName) renderTable(tabName); })) return;
             const container = document.getElementById('tableContainer');
             renderPrivBanner();
             if (!currentComputer && !window.isCompareMode) return;
@@ -3018,12 +3330,19 @@ $HtmlContent = @'
         }
 
         function aiBuildContext(scope){
-            if (scope === 'all'){ return { label: 'All loaded hosts/datasets', data: dfirData }; }
+            if (scope === 'all'){
+                // Only collections whose data files are loaded ("Load all data files" loads the rest).
+                const loaded = window.ffsAllDatasets.filter(ffsIsLoaded);
+                const c = ffsLoadedCounts();
+                return { label: 'All loaded hosts/datasets (' + c.loaded + ' of ' + c.total + ' collections)', data: loaded };
+            }
 
             // Scopes spanning every temporal dataset (timeline) of the selected host
             if (scope === 'host-all' || scope === 'tab-all'){
-                const runs = selectedHostname ? groupedSystems[selectedHostname] : null;
-                if (!runs || runs.length === 0){ return { label: 'No host selected', data: null }; }
+                const allRuns = selectedHostname ? groupedSystems[selectedHostname] : null;
+                if (!allRuns || allRuns.length === 0){ return { label: 'No host selected', data: null }; }
+                // Only this host's collections that are loaded.
+                const runs = allRuns.filter(ffsIsLoaded);
                 if (scope === 'host-all'){
                     return { label: 'Current host "' + selectedHostname + '", all categories, ' + runs.length + ' timeline(s)', data: runs };
                 }
@@ -3037,6 +3356,7 @@ $HtmlContent = @'
             }
 
             if (!currentComputer){ return { label: 'No host selected', data: null }; }
+            if (!ffsIsLoaded(currentComputer)){ return { label: 'This host\'s data file is still loading', data: null }; }
             const ident = { ComputerName: currentComputer.ComputerName || currentComputer.PSComputerName, Timestamp: currentComputer.Timestamp };
             if (scope === 'host'){ return { label: 'Current host (all categories)', data: currentComputer }; }
             const keys = aiTabKeyMap[currentTab] || [currentTab];
