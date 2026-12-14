@@ -278,6 +278,7 @@ The dashboard includes an optional, provider-agnostic AI assistant for asking na
 2. Pick a **Provider** (this prefills the Base URL and a default model). For GenAI.mil or a custom gateway, confirm/paste the exact Base URL.
 3. Paste your **API key** and click **Save**. (Optional: click **Load models** to query `GET /v1/models` and pick the exact model from the list — handy for GenAI.mil, which fronts OpenAI, Gemini, and Grok models.)
 4. Choose the **Context sent** scope, type a question, and press **Ask** (or Ctrl/Cmd+Enter).
+5. To keep the conversation, click **Export .md**. It downloads a Markdown file (`FFS_AskAI_<host>_<time>.md`) to open in VS Code or add to case notes. For each question it records when it was asked, the host and collection, the context scope sent and the model that answered. The answer is kept as the model wrote it, with its headings moved down a level so they fit the file. The forensic data that was sent is not included, and neither is your API key.
 
 ### Local models (LM Studio)
 

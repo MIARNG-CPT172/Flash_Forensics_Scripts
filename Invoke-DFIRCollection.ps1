@@ -3562,6 +3562,7 @@ $HtmlContent = @'
                 key: document.getElementById('aiKey').value
             };
             const ctx = aiBuildContext(entry.scopeVal);
+            entry.model = cfg.model; entry.provider = preset.label;
             const userText = 'QUESTION:\n' + entry.q + '\n\nDATA (' + ctx.label + '):\n```json\n' + JSON.stringify(ctx.data) + '\n```';
             entry.pending = true; entry.error = null; entry.unlockUrl = null;
             aiRenderConversation();
@@ -3594,7 +3595,9 @@ $HtmlContent = @'
             aiSaveSettings();
             const ctx = aiBuildContext(scope);
             if (!ctx.data){ errEl.textContent = ctx.label + '. Select a host from the sidebar, or choose "Everything loaded".'; return; }
-            const entry = { q: q, scope: ctx.label, scopeVal: scope, a: null, error: null, unlockUrl: null, pending: true };
+            const entry = { q: q, scope: ctx.label, scopeVal: scope, a: null, error: null, unlockUrl: null, pending: true,
+                            asked: new Date().toISOString(), host: selectedHostname || '',
+                            collection: (currentComputer && currentComputer.Timestamp) ? String(currentComputer.Timestamp) : '' };
             window.aiConversation.push(entry);
             document.getElementById('aiQuestion').value = '';
             await aiSend(entry);
@@ -3702,6 +3705,80 @@ $HtmlContent = @'
             return ok;
         }
 
+        // ---- Export the conversation as Markdown (for VS Code, a case notes repo, a ticket ...) ----
+        function aiMdTime(iso){
+            const d = iso ? new Date(iso) : new Date();
+            return isNaN(d) ? String(iso) : d.toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC');
+        }
+        // Model answers are Markdown already. Push their headings two levels down so they sit
+        // under this file's own "##"/"###" headings; leave code blocks alone.
+        function aiMdDemote(text){
+            let fence = false;
+            return String(text || '').split(/\r?\n/).map(function(line){
+                if (/^\s*(```|~~~)/.test(line)){ fence = !fence; return line; }
+                if (fence) return line;
+                return line.replace(/^(#{1,6})(\s)/, function(m, h, sp){ return '#'.repeat(Math.min(6, h.length + 2)) + sp; });
+            }).join('\n');
+        }
+        function aiMdInline(text){ return String(text || '').replace(/\s+/g, ' ').replace(/([\\`*_\[\]|<>])/g, '\\$1').trim(); }
+        function aiConversationMarkdown(){
+            const out = [];
+            out.push('# Ask AI conversation');
+            out.push('');
+            out.push('Exported from the Flash Forensics dashboard on ' + aiMdTime() + '.');
+            out.push('');
+            out.push('> AI answers are generated from the collected data and can be wrong. Check them against the artifacts before acting on them.');
+            out.push('');
+            window.aiConversation.forEach(function(e, i){
+                const title = aiMdInline(e.q).slice(0, 80) + (aiMdInline(e.q).length > 80 ? '...' : '');
+                out.push('## ' + (i + 1) + '. ' + (title || 'Question'));
+                out.push('');
+                const meta = [];
+                if (e.asked) meta.push('- **Asked:** ' + aiMdTime(e.asked));
+                if (e.host) meta.push('- **Host:** ' + aiMdInline(e.host) + (e.collection ? ' (collection ' + aiMdInline(e.collection) + ')' : ''));
+                meta.push('- **Context sent:** ' + aiMdInline(e.scope));
+                if (e.model) meta.push('- **Model:** `' + String(e.model).replace(/`/g, '') + '`' + (e.provider ? ' via ' + aiMdInline(String(e.provider).replace(/\s*\([^)]*\)\s*$/, '')) : ''));
+                out.push.apply(out, meta);
+                out.push('');
+                out.push('### Question');
+                out.push('');
+                String(e.q || '').split(/\r?\n/).forEach(function(l){ out.push('> ' + l); });
+                out.push('');
+                out.push('### Answer');
+                out.push('');
+                if (e.pending){ out.push('_No answer yet (still waiting when exported)._'); }
+                else if (e.error){ out.push('**Error:** ' + aiMdInline(e.error)); }
+                else { out.push(aiMdDemote(e.a)); }
+                out.push('');
+                if (i < window.aiConversation.length - 1){ out.push('---'); out.push(''); }
+            });
+            return out.join('\n');
+        }
+        function aiExportMarkdown(btn){
+            if (!window.aiConversation || window.aiConversation.length === 0){
+                const errEl = document.getElementById('aiError'); if (errEl) errEl.textContent = 'Nothing to export yet: ask a question first.';
+                return;
+            }
+            const md = aiConversationMarkdown();
+            const last = window.aiConversation[window.aiConversation.length - 1];
+            const host = String((last && last.host) || 'dashboard').replace(/[^A-Za-z0-9._-]+/g, '_');
+            const stamp = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
+            const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'FFS_AskAI_' + host + '_' + stamp + '.md';
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            setTimeout(function(){ URL.revokeObjectURL(url); }, 2000);
+            if (btn){
+                const orig = btn.textContent;
+                btn.textContent = 'Saved';
+                setTimeout(function(){ btn.textContent = orig; }, 1500);
+            }
+        }
+
         function aiCopyConversation(btn){
             if (!window.aiConversation || window.aiConversation.length === 0){ return; }
             const lines = [];
@@ -3774,7 +3851,8 @@ $HtmlContent = @'
             +     '<option value="host-all">Current host, all categories (all timelines)</option>'
             +     '<option value="all">Everything loaded (all hosts)</option>'
             +   '</select>'
-            +   '<button onclick="aiCopyConversation(this)" style="margin-left:auto; padding:6px 12px; background:var(--bg-lighter); color:var(--text-main); border:1px solid var(--glass-border); border-radius:4px; cursor:pointer;">Copy conversation</button>'
+            +   '<button onclick="aiExportMarkdown(this)" title="Download the conversation as a Markdown (.md) file, e.g. to open in VS Code or add to case notes" style="margin-left:auto; padding:6px 12px; background:var(--bg-lighter); color:var(--text-main); border:1px solid var(--glass-border); border-radius:4px; cursor:pointer;">Export .md</button>'
+            +   '<button onclick="aiCopyConversation(this)" style="margin-left:8px; padding:6px 12px; background:var(--bg-lighter); color:var(--text-main); border:1px solid var(--glass-border); border-radius:4px; cursor:pointer;">Copy conversation</button>'
             +   '<button onclick="aiClearConversation()" style="margin-left:8px; padding:6px 12px; background:var(--bg-lighter); color:var(--text-main); border:1px solid var(--glass-border); border-radius:4px; cursor:pointer;">Clear conversation</button>'
             + '</div>'
             + '<div id="aiSizeReadout" style="font-size:0.78rem; color:var(--text-muted); margin-bottom:10px;"></div>'
