@@ -1,0 +1,402 @@
+/* =====================================================================
+   Flash Forensics - modern UI (index-modern.html)
+   Layered on top of the classic dashboard's styles; every rule is scoped
+   to body.ui-modern, so index.html is unaffected. Many elements are built
+   with inline styles in the dashboard script, hence the !important rules
+   on attribute selectors below.
+   ===================================================================== */
+
+body.ui-modern {
+    --bg-color: #0b0e14;          /* inputs, menus */
+    --bg-app: #080a0f;            /* page */
+    --surface: #10141b;           /* sidebar, header, panels */
+    --surface-2: #151a23;         /* raised: table header, hover */
+    --surface-3: #1b212c;         /* pressed / active */
+    --glass-bg: #10141b;
+    --glass-border: rgba(148, 163, 184, 0.13);
+    --border-strong: rgba(148, 163, 184, 0.22);
+    --text-main: #e6e8ee;
+    --text-muted: #8a93a6;
+    --text-faint: #5d6578;
+    --accent: #5b8cff;
+    --accent-hover: #8aaaff;
+    --accent-soft: rgba(91, 140, 255, 0.14);
+    --danger: #f05252;
+    --success: #34d399;
+    --warning: #fbbf24;
+    --bg-lighter: #1b212c;
+    --radius: 8px;
+    --mono: ui-monospace, "Cascadia Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    background: var(--bg-app);
+    font-size: 13px;
+    -webkit-font-smoothing: antialiased;
+}
+body.ui-modern * { scrollbar-width: thin; scrollbar-color: #2a3140 transparent; }
+body.ui-modern ::-webkit-scrollbar { width: 10px; height: 10px; }
+body.ui-modern ::-webkit-scrollbar-thumb { background: #262d3a; border-radius: 10px; border: 2px solid transparent; background-clip: padding-box; }
+body.ui-modern ::-webkit-scrollbar-thumb:hover { background-color: #333c4d; }
+body.ui-modern ::-webkit-scrollbar-track { background: transparent; }
+
+/* No glass blur / entrance animation: they cost frames on big tables. */
+body.ui-modern .glass-panel,
+body.ui-modern .header,
+body.ui-modern #sidebar { backdrop-filter: none; }
+body.ui-modern .glass-panel { animation: none; }
+
+/* ---------------------------------------------------------------- Sidebar */
+body.ui-modern #sidebar {
+    width: 248px;
+    background: var(--surface);
+    border-right: 1px solid var(--glass-border);
+    padding: 0;
+    white-space: normal;
+}
+body.ui-modern .brand {
+    padding: 14px 16px 12px !important;
+    font-size: 0.95rem !important;
+    font-weight: 650;
+    letter-spacing: 0.01em;
+    color: var(--text-main) !important;
+    border-bottom: 1px solid var(--glass-border);
+    margin: 0 !important;
+}
+body.ui-modern .brand img { height: 24px !important; width: 24px !important; border-width: 1px !important; }
+
+/* Host switcher (button + popover holding the host list) */
+.m-host-switcher { position: relative; padding: 12px 12px 8px; }
+.m-host-btn {
+    width: 100%;
+    display: flex; align-items: center; gap: 10px;
+    background: var(--surface-2);
+    border: 1px solid var(--glass-border);
+    border-radius: var(--radius);
+    padding: 8px 10px;
+    color: var(--text-main);
+    cursor: pointer;
+    text-align: left;
+    font: inherit;
+}
+.m-host-btn:hover { border-color: var(--border-strong); }
+.m-host-btn .m-host-icon {
+    flex: none; width: 28px; height: 28px; border-radius: 6px;
+    display: grid; place-items: center;
+    background: var(--accent-soft); color: var(--accent-hover);
+    font-size: 0.7rem; font-weight: 700; letter-spacing: 0.02em;
+}
+.m-host-btn .m-host-text { flex: 1; min-width: 0; }
+.m-host-btn .m-host-name { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-host-btn .m-host-sub { display: block; font-size: 0.75rem; color: var(--text-muted); }
+.m-host-btn .m-caret { color: var(--text-muted); font-size: 0.7rem; }
+
+.m-host-pop {
+    display: none;
+    position: absolute; left: 12px; right: 12px; top: calc(100% - 2px);
+    z-index: 50;
+    background: var(--surface-2);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
+    padding: 8px;
+    max-height: 70vh;
+    flex-direction: column;
+}
+.m-host-switcher.open .m-host-pop { display: flex; }
+.m-host-filter {
+    width: 100%;
+    background: var(--bg-color);
+    border: 1px solid var(--glass-border);
+    border-radius: 6px;
+    color: var(--text-main);
+    padding: 7px 9px;
+    font: inherit;
+    outline: none;
+    margin-bottom: 6px;
+}
+.m-host-filter:focus { border-color: var(--accent); }
+.m-host-count { font-size: 0.72rem; color: var(--text-faint); padding: 2px 4px 6px; }
+body.ui-modern .m-host-pop .computer-list { overflow-y: auto; flex: 1; min-height: 0; }
+body.ui-modern .computer-item {
+    padding: 7px 9px;
+    border-radius: 6px;
+    font-weight: 500;
+    color: var(--text-main);
+    display: flex; align-items: center; gap: 8px;
+}
+body.ui-modern .computer-item:hover { background: var(--surface-3); }
+body.ui-modern .computer-item.active { background: var(--accent-soft); color: var(--accent-hover); border-right: none; }
+body.ui-modern .computer-item .m-os {
+    font-size: 0.66rem; font-weight: 700; color: var(--text-muted);
+    border: 1px solid var(--glass-border); border-radius: 4px; padding: 0 4px; margin-left: auto;
+}
+.m-compare {
+    border-top: 1px solid var(--glass-border);
+    margin-top: 6px; padding: 8px 4px 2px !important;
+    border-bottom: none !important;
+}
+.m-compare label { font-weight: 500 !important; }
+.m-compare button { font-size: 0.8rem; }
+
+/* Category navigation (the classic tab strip, regrouped) */
+.m-nav { flex: 1; overflow-y: auto; padding: 4px 8px 12px; }
+.m-nav-label {
+    font-size: 0.68rem; font-weight: 650; text-transform: uppercase; letter-spacing: 0.07em;
+    color: var(--text-faint);
+    padding: 14px 8px 6px;
+}
+body.ui-modern .m-nav .tab {
+    display: flex !important; align-items: center; gap: 8px;
+    padding: 6px 8px !important;
+    margin: 1px 0;
+    border-radius: 6px;
+    border-bottom: none !important;
+    font-size: 0.86rem !important;
+    font-weight: 500 !important;
+    color: var(--text-muted) !important;
+    background: transparent !important;
+    white-space: nowrap;
+}
+/* The dashboard hides/shows some tabs (Search Results) with an inline display style. */
+body.ui-modern .m-nav .tab[style*="display: none"],
+body.ui-modern .m-nav .tab[style*="display:none"] { display: none !important; }
+body.ui-modern .m-nav .tab:hover { background: var(--surface-2) !important; color: var(--text-main) !important; }
+body.ui-modern .m-nav .tab.active { background: var(--accent-soft) !important; color: var(--accent-hover) !important; }
+body.ui-modern .m-nav .tab[data-tab="FlaggedItems"] { color: #f7a1a1 !important; }
+.m-nav .tab .m-count {
+    margin-left: auto;
+    font-size: 0.72rem; font-variant-numeric: tabular-nums;
+    color: var(--text-faint);
+}
+.m-nav .tab.active .m-count { color: var(--accent-hover); }
+.m-nav .tab.m-empty { opacity: 0.45; }
+
+.m-sidebar-footer {
+    border-top: 1px solid var(--glass-border);
+    padding: 10px 12px 12px;
+    font-size: 0.8rem;
+}
+.m-sidebar-footer details summary {
+    cursor: pointer; color: var(--text-muted); list-style: none; padding: 4px 4px;
+    border-radius: 6px;
+}
+.m-sidebar-footer details summary::-webkit-details-marker { display: none; }
+.m-sidebar-footer details summary:hover { color: var(--text-main); background: var(--surface-2); }
+.m-sidebar-footer details > div { padding: 4px 4px 6px 12px; }
+.m-sidebar-footer details a { display: block; padding: 3px 0; color: var(--accent-hover) !important; }
+.m-sidebar-footer details h3 { display: none; }
+.m-sidebar-footer details > div > div { padding: 0 !important; margin: 0 !important; border: none !important; }
+.m-classic-link { display: inline-block; margin-top: 6px; padding: 4px; color: var(--text-faint); text-decoration: none; }
+.m-classic-link:hover { color: var(--text-main); }
+
+/* ----------------------------------------------------------------- Header */
+body.ui-modern .header {
+    background: var(--surface);
+    border-bottom: 1px solid var(--glass-border);
+    padding: 10px 18px;
+    gap: 16px;
+    min-height: 58px;
+}
+body.ui-modern .header-title { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; min-width: 0; }
+body.ui-modern .header-title > button { font-size: 1.1rem !important; margin-right: 4px !important; color: var(--text-muted) !important; }
+body.ui-modern .header-title > button:hover { color: var(--text-main) !important; }
+body.ui-modern .header-title h1 { font-size: 1.05rem; font-weight: 650; margin: 0; letter-spacing: 0.01em; }
+body.ui-modern #timestampBadge select,
+body.ui-modern #timestampBadge button,
+body.ui-modern .search-container button {
+    font: inherit !important;
+    font-size: 0.82rem !important;
+    border-radius: 6px !important;
+    padding: 5px 10px !important;
+    margin-left: 0 !important;
+}
+body.ui-modern #timestampBadge { display: inline-flex; align-items: center; gap: 8px; }
+body.ui-modern #timestampBadge select { background: var(--surface-2) !important; border: 1px solid var(--glass-border) !important; }
+body.ui-modern #timestampBadge button {
+    background: transparent !important; color: var(--text-main) !important;
+    border: 1px solid var(--border-strong) !important;
+}
+body.ui-modern #timestampBadge button:hover { border-color: var(--accent) !important; color: var(--accent-hover) !important; }
+
+body.ui-modern .search-container { gap: 8px !important; }
+body.ui-modern .search-container input[type="text"] {
+    background: var(--bg-color) !important;
+    border: 1px solid var(--glass-border) !important;
+    border-radius: 6px !important;
+    padding: 6px 10px !important;
+    font-size: 0.85rem !important;
+    width: 200px !important;
+}
+body.ui-modern .search-container #searchInput { width: 260px !important; padding-right: 28px !important; }
+body.ui-modern .search-container input[type="text"]:focus { border-color: var(--accent) !important; box-shadow: 0 0 0 3px rgba(91, 140, 255, 0.18) !important; }
+.m-search-wrap { position: relative; display: inline-flex; }
+.m-kbd {
+    position: absolute; right: 7px; top: 50%; transform: translateY(-50%);
+    font: 600 0.68rem var(--mono); color: var(--text-faint);
+    border: 1px solid var(--glass-border); border-radius: 4px; padding: 0 5px;
+    pointer-events: none;
+}
+body.ui-modern .search-container button {
+    background: var(--surface-2) !important;
+    color: var(--text-main) !important;
+    border: 1px solid var(--glass-border) !important;
+}
+body.ui-modern .search-container button:hover { border-color: var(--border-strong) !important; background: var(--surface-3) !important; }
+body.ui-modern #askAiBtn { background: rgba(139, 92, 246, 0.16) !important; border-color: rgba(139, 92, 246, 0.45) !important; color: #c4b5fd !important; }
+body.ui-modern #askAiBtn:hover { background: rgba(139, 92, 246, 0.26) !important; }
+body.ui-modern #mFiltersBtn.on { border-color: var(--accent) !important; color: var(--accent-hover) !important; background: var(--accent-soft) !important; }
+
+/* Classic tab strip is emptied into the sidebar. */
+body.ui-modern #tabs { display: none; }
+
+/* Collection-context banner: one compact line, details on demand. */
+body.ui-modern #privBanner {
+    font-size: 0.8rem !important;
+    padding: 6px 18px !important;
+    border-left: none !important;
+    border-bottom: 1px solid var(--glass-border);
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+body.ui-modern #privBanner[style*="display: none"] { display: none !important; }
+body.ui-modern #privBanner > div { margin-top: 0 !important; width: 100%; color: var(--text-muted); }
+body.ui-modern #privBanner:not(.m-open) > div { display: none; }
+.m-banner-toggle {
+    background: none; border: none; color: var(--text-muted); cursor: pointer;
+    font: inherit; font-size: 0.78rem; padding: 0; text-decoration: underline dotted;
+}
+.m-banner-toggle:hover { color: var(--text-main); }
+
+/* ---------------------------------------------------------- Content panel */
+body.ui-modern .content-area { padding: 12px 14px 14px; }
+body.ui-modern .glass-panel {
+    background: var(--surface);
+    border: 1px solid var(--glass-border);
+    border-radius: 10px;
+    box-shadow: none;
+    padding: 0;
+    overflow: hidden;
+}
+body.ui-modern .table-container { padding: 0; }
+body.ui-modern .table-container > h2,
+body.ui-modern .table-container > div > h2 { padding: 0 14px; }
+
+/* ------------------------------------------------------------------ Table */
+body.ui-modern table { font-size: 0.85rem; }
+body.ui-modern th {
+    background: var(--surface-2);
+    color: var(--text-muted);
+    font-size: 0.7rem;
+    font-weight: 650;
+    letter-spacing: 0.06em;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--border-strong);
+    white-space: nowrap;
+    vertical-align: top;
+}
+body.ui-modern td {
+    padding: 6px 10px;
+    color: #c9cedb;
+    border-bottom: 1px solid rgba(148, 163, 184, 0.07);
+    max-width: 380px;
+}
+/* Wide tables squeeze columns; a floor keeps short values (PIDs, ports, counts) whole. */
+body.ui-modern td .td-content { min-width: 6ch; }
+/* The copy button floats over the cell's right edge instead of taking width from the value. */
+body.ui-modern td > div:has(> button[onclick^="copyToClipboard"]) { position: relative; }
+body.ui-modern td > div > button[onclick^="copyToClipboard"] {
+    position: absolute; right: -6px; top: -2px; margin: 0 !important;
+    background: var(--surface-3) !important; border-radius: 4px !important; padding: 0 4px !important;
+}
+body.ui-modern tr:hover td { background: rgba(148, 163, 184, 0.05); color: var(--text-main); }
+body.ui-modern td:hover { background: rgba(148, 163, 184, 0.08); }
+body.ui-modern .null-val { color: var(--text-faint); }
+
+/* Column filters: hidden until "Filters" is on (or a filter is active). */
+body.ui-modern:not(.m-filters) #tableContainer th > div + div { display: none !important; }
+body.ui-modern .column-filter {
+    background: var(--bg-color) !important;
+    border: 1px solid var(--glass-border) !important;
+    border-radius: 5px 0 0 5px !important;
+    font-size: 0.78rem !important;
+    padding: 4px 6px !important;
+    margin-top: 0 !important;
+    color: var(--text-main) !important;
+    text-transform: none; letter-spacing: 0;
+}
+body.ui-modern th button[title="Filter Builder"] {
+    background: var(--surface-3) !important;
+    border: 1px solid var(--glass-border) !important;
+    border-left: none !important;
+    color: var(--text-muted) !important;
+    border-radius: 0 5px 5px 0 !important;
+    font-size: 0.6rem !important;
+}
+/* Per-column "hide" (−) and per-cell copy buttons: shown on hover only. */
+body.ui-modern th button[title^="Hide this column"] { opacity: 0; transition: opacity 0.12s; }
+body.ui-modern th:hover button[title^="Hide this column"] { opacity: 1; }
+body.ui-modern td button[onclick^="copyToClipboard"] {
+    opacity: 0 !important;
+    font-size: 0.85rem !important;
+    transition: opacity 0.12s;
+}
+body.ui-modern td:hover button[onclick^="copyToClipboard"] { opacity: 0.7 !important; }
+body.ui-modern td button[onclick^="copyToClipboard"]:hover { opacity: 1 !important; }
+
+/* Flag / Known Good columns: quiet until the row is hovered; set states stay visible. */
+body.ui-modern th:first-child, body.ui-modern th:nth-child(2) { width: 34px !important; padding-left: 6px; padding-right: 6px; }
+body.ui-modern td[onclick^="toggleFlag"], body.ui-modern td[onclick^="toggleKnownGood"] { width: 34px; padding-left: 6px; padding-right: 6px; }
+body.ui-modern td[onclick^="toggleFlag"] span, body.ui-modern td[onclick^="toggleKnownGood"] span { font-size: 0.95rem !important; }
+body.ui-modern tr:not(:hover) td[onclick^="toggleFlag"] span[title="Flag Item"][style*="opacity:0.3"],
+body.ui-modern tr:not(:hover) td[onclick^="toggleKnownGood"] span[title="Mark as Known Good"] { opacity: 0 !important; }
+
+/* Expand toggle "[+]" */
+body.ui-modern td span[onclick^="ffToggleExpand"] {
+    font-family: var(--mono) !important;
+    font-size: 0.75rem;
+    color: var(--text-faint) !important;
+    font-weight: 600 !important;
+    margin-right: 6px !important;
+}
+body.ui-modern tr:hover td span[onclick^="ffToggleExpand"] { color: var(--accent-hover) !important; }
+/* Keep the toggle and the first value on one line. */
+body.ui-modern td div:has(> span[onclick^="ffToggleExpand"]) { display: flex; align-items: baseline; min-width: 0; }
+body.ui-modern td div:has(> span[onclick^="ffToggleExpand"]) > span { flex: none; }
+/* Time columns (marked by modern.js) stay on one line. */
+body.ui-modern th.m-time { min-width: 160px; }
+body.ui-modern tr[id$="-exp"] > td {
+    background: #0c1016 !important;
+    border-left: 2px solid var(--accent) !important;
+    font-size: 0.82rem;
+}
+body.ui-modern tr[id$="-exp"] > td > div { font-family: var(--mono) !important; line-height: 1.55; }
+
+/* Load more row */
+body.ui-modern tr.ff-load-more td { background: var(--surface-2); border-bottom: none; }
+body.ui-modern tr.ff-load-more button { border-radius: 6px !important; font-size: 0.8rem !important; }
+
+/* Group headers inside a tab (e.g. Event ID groups) */
+body.ui-modern .table-container h2 { font-size: 0.95rem !important; font-weight: 650; }
+
+/* Empty / loading states */
+body.ui-modern .empty-state { font-size: 0.95rem; color: var(--text-muted); padding: 56px 20px; }
+
+/* Menus and modals pick up the palette through the variables; tighten a little. */
+body.ui-modern #headerOptionsMenu,
+body.ui-modern #columnsMenu {
+    background: var(--surface-2) !important;
+    border-color: var(--border-strong) !important;
+    border-radius: var(--radius) !important;
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55) !important;
+}
+body.ui-modern #cellModal { background: var(--surface-2); border-color: var(--border-strong); }
+body.ui-modern .tree-node-content { background: var(--surface-2); }
+body.ui-modern #ffsLoadToast { background: var(--surface-2) !important; border-color: var(--border-strong) !important; }
+
+/* Narrow windows: icons-only header buttons keep the search usable. */
+@media (max-width: 1180px) {
+    body.ui-modern .search-container input[type="text"] { width: 150px !important; }
+    body.ui-modern .search-container #searchInput { width: 190px !important; }
+}

@@ -122,6 +122,10 @@ Every time you run a collection, each host's results are saved as a new file und
 1. Double-click **`index.html`** in the root directory to open it in your default web browser.
 2. Select any Windows or Linux dataset from the left sidebar to view its artifacts. The sidebar can be collapsed via the `☰` icon to maximize table space.
 
+### New UI (preview)
+
+Every build also writes **`index-modern.html`**: the same dashboard, data and features with a redesigned layout. Categories are grouped in the sidebar with row counts, a searchable host switcher replaces the host list, and the tables are denser (column filters behind **Filters**, row actions on hover). Press `/` to jump to Global Search. Its styles and layout script live in `dashboard-ui\` (`modern.css`, `modern.js`). Switch between the two from **Options > Try the new UI** and **Classic UI** in the new sidebar. `index.html` is unchanged.
+
 ### Data files and large environments
 
 The dashboard opens with only a small index of all collections (`data\manifest.js`) and loads a collection's file (`data\<HOST>_<yyyyMMdd>_<HHmmss>Z.js`) the first time you view it. Diff, Compare, and *Search All Datasets* load the files they need first, with a progress note in the bottom-right corner. Large tables show 500 rows at a time, with **Load 500 more** and **Load all** buttons at the bottom.
@@ -330,6 +334,8 @@ GenAI.mil automatically **locks API keys every 8 hours**. When locked, a request
 ```text
 📁 flash-forensics-scripts\
  ├── 📄 index.html             (The interactive dashboard)
+ ├── 📄 index-modern.html      (Preview of the redesigned dashboard, same data)
+ ├── 📁 dashboard-ui\          (Styles and layout script for index-modern.html)
  ├── 📁 data\                  (Dashboard data: manifest.js plus one .js file per collection)
  ├── 📄 Invoke-DFIRCollection.ps1
  ├── 📄 Architecture.md        (Technical Deep Dive)

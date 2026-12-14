@@ -5,3 +5,4 @@ FlashForensics_Output/
 __pycache__/
 /data/
 /data.legacy.js
+/index-modern.html

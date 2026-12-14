@@ -1006,6 +1006,7 @@ $HtmlContent = @'
         .tree-badge.service { background: rgba(16, 185, 129, 0.2); color: #6ee7b7; border: 1px solid rgba(16, 185, 129, 0.5); }
         .tree-badge.service:hover { background: rgba(16, 185, 129, 0.4); }
     </style>
+<!--UI_VARIANT_HEAD-->
 </head>
 <body>
     <div id="cellModalOverlay" onclick="closeCellModal(event)">
@@ -1096,6 +1097,9 @@ $HtmlContent = @'
                             <input type="checkbox" id="ffsLoadAllOnOpenCb" style="margin-right:8px;" onchange="ffsSetLoadAllOnOpen(this.checked)">
                             Load all data files on open
                         </label>
+                        <div id="ffsUiSwitch" style="margin-top:10px; padding-top:8px; border-top:1px solid var(--glass-border);">
+                            <a href="index-modern.html" onclick="this.href='index-modern.html'+location.search" style="color:var(--accent); text-decoration:none; font-size:0.85rem;">Try the new UI (preview) &#8599;</a>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -4866,6 +4870,7 @@ $HtmlContent = @'
 
         document.querySelector('.tab').classList.add('active');
     </script>
+<!--UI_VARIANT_BODY-->
 </body>
 </html>
 '@
@@ -4885,8 +4890,25 @@ if (Test-Path $PdfPlaybookPath) {
     $HtmlContent = $HtmlContent.Replace('/*PDF_PATH_PLACEHOLDER*/', "")
 }
 
-$HtmlContent | Out-File -FilePath $HtmlPath -Encoding UTF8
+# Classic dashboard: the template with the UI-variant slots left empty.
+$HtmlContent.Replace('<!--UI_VARIANT_HEAD-->', '').Replace('<!--UI_VARIANT_BODY-->', '') | Out-File -FilePath $HtmlPath -Encoding UTF8
+
+# Modern dashboard (preview): the same page plus dashboard-ui\modern.css and modern.js,
+# which restyle it and rearrange the layout. Same data, same features.
+$ModernCssPath = Join-Path -Path $PSScriptRoot -ChildPath "dashboard-ui\modern.css"
+$ModernJsPath = Join-Path -Path $PSScriptRoot -ChildPath "dashboard-ui\modern.js"
+$ModernHtmlPath = Join-Path -Path $PSScriptRoot -ChildPath "index-modern.html"
+if ((Test-Path -LiteralPath $ModernCssPath) -and (Test-Path -LiteralPath $ModernJsPath)) {
+    $ModernCss = [System.IO.File]::ReadAllText($ModernCssPath)
+    $ModernJs = [System.IO.File]::ReadAllText($ModernJsPath)
+    $ModernHtml = $HtmlContent.Replace('<!--UI_VARIANT_HEAD-->', "<style>`n$ModernCss`n</style>").Replace('<!--UI_VARIANT_BODY-->', "<script>`n$ModernJs`n</script>")
+    # The new UI uses the system font stack: drop the Google Fonts request (offline networks).
+    $ModernHtml = $ModernHtml -replace '(?m)^\s*<link href="https://fonts\.googleapis\.com[^>]*>\r?\n', ''
+    $ModernHtml = $ModernHtml.Replace('<div id="ffsUiSwitch"', '<div id="ffsUiSwitch" hidden')
+    $ModernHtml | Out-File -FilePath $ModernHtmlPath -Encoding UTF8
+}
 
 Write-Output "DFIR Collection Complete. Results saved in $OutputDirectory"
 Write-Output "Dashboard generated at $HtmlPath"
+if (Test-Path -LiteralPath $ModernHtmlPath) { Write-Output "New UI (preview) generated at $ModernHtmlPath" }
 
